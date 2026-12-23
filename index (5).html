@@ -159,6 +159,8 @@
             <div>Rings: <span id="rings-collected">0</span></div>
             <div>Health: <span id="health">100</span></div>
             <div>Autopilot: <span id="autopilot-state" class="value-display">ON</span></div>
+            <div>Speed: <span id="airspeed">0</span></div>
+            <div>Wall clearance: <span id="clearance">0</span></div>
         </div>
 
         <div id="controls-panel">
@@ -196,6 +198,15 @@
                 <option value="beta" selected>On - flies the canyon</option>
             </select>
 
+            <label for="aggression">Autopilot Aggressiveness (or press G):</label>
+            <select id="aggression">
+                <option value="cautious">Cautious - high, mid-canyon</option>
+                <option value="balanced" selected>Balanced</option>
+                <option value="bold">Bold - cuts the corners</option>
+                <option value="aggressive">Aggressive - low, along the walls</option>
+                <option value="insane">Insane - wingtips on the rock</option>
+            </select>
+
             <div class="checkbox-container">
                 <input type="checkbox" id="enemies-enabled">
                 <label for="enemies-enabled">Enable Enemy Planes</label>
@@ -228,7 +239,7 @@
         </div>
 
         <div id="instructions">
-            <strong>Controls:</strong> W/S - Pitch | A/D - Roll | Space - Shoot | T - Autopilot | P - Pause
+            <strong>Controls:</strong> W/S - Pitch | A/D - Roll | Space - Shoot | T - Autopilot | G - Aggressiveness | P - Pause
         </div>
     </div>
 
@@ -1640,6 +1651,20 @@
         import * as THREE from 'three';
         import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
+        // three.js blends fog in after tone mapping. Do it before instead, in linear
+        // light, so haze matches the sky and also works in the water's reflection.
+        THREE.ShaderChunk.opaque_fragment += `
+            #ifdef USE_FOG
+                #ifdef FOG_EXP2
+                    float fogFactor = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
+                #else
+                    float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
+                #endif
+                gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fogFactor);
+            #endif
+        `;
+        THREE.ShaderChunk.fog_fragment = '';
+
         // Game Configuration
         const CONFIG = {
             canyonWidth: 120,
@@ -1655,6 +1680,7 @@
             enemyDifficulty: 5,
             timeOfDay: 'morning',
             autopilotMode: 'beta',  // 'off', 'alpha', or 'beta'
+            aggression: 'balanced', // key into AGGRESSION: how close to the walls it flies
             visualDebugging: false,
             replayBacktrackDistance: 5,  // Distance (in units) to backtrack for replay
             rerollCanyonOnRestart: true
@@ -1705,7 +1731,7 @@
         let pitch = 0;
         let roll = 0;
         let yaw = 0;
-        let heading = 0;   // persistent yaw/heading (bank-to-turn flight model)
+        let heading = 0;   // these mirror the flight state, see poseAircraft()
         let lastCanyonOffset = 0;
 
         // Beta autopilot tracking
@@ -1810,50 +1836,57 @@
         let noise = new SimplexNoise(12345);
         let pathNoise = new SimplexNoise(67890);
 
-        // Shared fractal detail generator for canyon walls and floor.
-        // Combines domain-warped fbm (natural, non-repeating undulation) with a
-        // ridged component (sharp rock striations). More LOD octaves reveal finer,
-        // more fractal structure WITHOUT changing the overall canyon shape or the
-        // displacement magnitude. Returns roughly -1..1.
-        function fractalDetail(x, y, octaves) {
-            // Domain warp: perturb the sample point so features look eroded and
-            // irregular rather than like a smooth sine surface.
-            const wx = x + noise.fbm(x * 0.7 + 31.4, y * 0.7 + 7.2, 2) * 0.75;
-            const wy = y + noise.fbm(x * 0.7 + 11.7, y * 0.7 + 53.1, 2) * 0.75;
-
-            // Rolling detail (macro shape preserved by the low octaves).
-            const base = noise.fbm(wx, wy, octaves, 0.55, 2.0);
-
-            // Sharp eroded ridges; their fine detail scales with LOD too.
-            const ridgeOctaves = Math.max(3, Math.min(octaves, 7));
-            const ridge = noise.ridged(wx * 1.7 + 5.0, wy * 1.7 + 9.0, ridgeOctaves);
-
-            // Blend: mostly rolling detail, with ridges carving creases into it.
-            return base * 0.7 + (ridge - 0.5) * 0.85;
-        }
-
-        // River / water configuration (shared by the floor bed and the water mesh
-        // so they always line up). Fractions are of the local canyon half-width.
+        // River / water configuration.
         const WATER_LEVEL = 2.5;          // world Y of the river surface
-        const RIVER_WIDTH_FRAC = 0.12;    // flat channel bed, fully submerged
-        const RIVER_BANK_FRAC = 0.28;     // bed has blended all the way into the bank here
-        const RIVER_SURFACE_FRAC = 0.38;  // how far the water mesh reaches: past the
-                                          // waterline on purpose, so the banks clip it
-                                          // and the shoreline is ragged terrain, not a
-                                          // straight polygon edge
-        const RIVER_DEPTH = 4.5;          // channel bed depth below WATER_LEVEL
+        const RIVER_DEPTH = 5;            // channel bed depth below WATER_LEVEL
 
-        // GLSL-style smoothstep; used to blend the channel into its banks.
+        // GLSL-style smoothstep.
         function smoothstep(edge0, edge1, x) {
             const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
             return t * t * (3 - 2 * t);
         }
 
-        // The channel widens and narrows along its length instead of running at one
-        // constant gauge like a canal. Every river fraction scales by this together,
-        // so the water mesh still reaches past the waterline wherever it is used.
-        function getRiverWidthScale(z) {
-            return 1 + 0.38 * noise.fbm(z * 0.004, 41.7, 3);
+        // ---------------------------------------------------------------------
+        // Rock strata
+        // ---------------------------------------------------------------------
+        // The canyon is cut through flat-lying beds: hard ones (sandstone,
+        // limestone) stand up as cliffs, soft ones (shale) wear back into slopes
+        // and ledges. The same table shapes the wall and colours it, so a cliff
+        // band is always the colour of the rock it is made of.
+        // [thickness, hard?, colour]
+        const STRATA = [
+            [15, 0, 0x8d5a42], [27, 1, 0xa3573b], [8, 0, 0x77432f],
+            [33, 1, 0xb5673f], [7, 0, 0x8f5a44], [17, 1, 0xcb9a72],
+            [11, 0, 0x86472f], [41, 1, 0xad5b39], [9, 0, 0x94624a],
+            [23, 1, 0xd2ab84], [13, 0, 0x9a5236], [38, 1, 0xbb7349],
+            [12, 0, 0x8a5139], [46, 1, 0xd8b995], [120, 1, 0xc99b74]
+        ];
+        const STRATA_MAX = STRATA.reduce((sum, s) => sum + s[0], 0);
+
+        // strataSetback(y): height remapped so soft beds use up most of the
+        // horizontal run and hard beds almost none. Averages out to y itself.
+        const strataTable = (() => {
+            const table = new Float32Array(STRATA_MAX + 2);
+            let top = 0;
+            let acc = 0;
+            for (const [thickness, hard] of STRATA) {
+                for (let i = 0; i < thickness; i++) {
+                    table[top + i] = acc;
+                    acc += hard ? 0.35 : 2.9;
+                }
+                top += thickness;
+            }
+            table[STRATA_MAX] = table[STRATA_MAX + 1] = acc;
+            // Normalise over the part of the column the walls actually expose.
+            const scale = 240 / table[240];
+            for (let i = 0; i < table.length; i++) table[i] *= scale;
+            return table;
+        })();
+
+        function strataSetback(y) {
+            const c = THREE.MathUtils.clamp(y, 0, STRATA_MAX);
+            const i = Math.floor(c);
+            return strataTable[i] + (strataTable[i + 1] - strataTable[i]) * (c - i);
         }
 
         // Animated water surface material (created in init, retinted per time of day).
@@ -1863,15 +1896,10 @@
         // Get canyon center position at a given Z
         function getCanyonCenter(z) {
             // Create pronounced S-curves with varying radius and angle
-            // Primary large S-curves (increased amplitude for sharper curves)
-            const curve1 = pathNoise.noise2D(z * 0.0015, 0) * 120;  // Increased from 80
-            // Secondary curves for variation in turn radius
-            const curve2 = pathNoise.noise2D(z * 0.004, 100) * 60;  // Increased from 40
-            // Tertiary detail curves
-            const curve3 = pathNoise.noise2D(z * 0.01, 200) * 25;  // Increased from 15
-            // Extra variation in turn sharpness
-            const curve4 = Math.sin(z * 0.002 + pathNoise.noise2D(z * 0.001, 300) * 2) * 70;  // Increased from 50
-
+            const curve1 = pathNoise.noise2D(z * 0.0015, 0) * 120;
+            const curve2 = pathNoise.noise2D(z * 0.004, 100) * 60;
+            const curve3 = pathNoise.noise2D(z * 0.01, 200) * 25;
+            const curve4 = Math.sin(z * 0.002 + pathNoise.noise2D(z * 0.001, 300) * 2) * 70;
             return curve1 + curve2 + curve3 + curve4;
         }
 
@@ -1885,235 +1913,507 @@
             return 1.0 + (pathNoise.noise2D(z * 0.003, 700) + 1) / 2;
         }
 
-        // Get canyon rim height variation (dramatic variation)
+        // Height of the canyon rim. Never drops near CEILING, so the plane cannot
+        // climb out over the top.
         function getCanyonRimHeight(z) {
-            // Base height + dramatic variation
-            const base = CONFIG.canyonHeight;
-            const variation = pathNoise.noise2D(z * 0.004, 900) * 200; // +/- 200 units (2x max height)
-            return base + variation;
+            return CONFIG.canyonHeight + 40 + pathNoise.noise2D(z * 0.004, 900) * 85;
         }
 
-        // Single source of truth for canyon wall X positions at a given (z, y).
-        // BOTH the visual mesh generation and the collision / autopilot logic call
-        // this, so the flyable space always exactly matches what is drawn.
-        function getWallX(z, y) {
-            const centerX = getCanyonCenter(z);
-            const crossSection = getCrossSectionShape(z);
-            const widthMult = getCanyonWidthMultiplier(z);
-            const halfWidth = (CONFIG.canyonWidth / 2) * widthMult;
-            const rimHeight = getCanyonRimHeight(z);
-
-            const yFrac = y / rimHeight;
-
-            // Wall angle: V-shape has angled walls, U-shape has more vertical walls.
-            const baseAngle = 0.15 + crossSection * 0.6; // 0.15 to 0.75
-            const wallAngle = baseAngle + noise.fbm(z * 0.01, y * 0.02, 3) * 0.1;
-
-            // Near the top, walls flare outward so the player can't see the rim edge.
-            let topExtension = 0;
-            if (yFrac > 0.7) {
-                const extendFrac = (yFrac - 0.7) / 0.3;
-                topExtension = extendFrac * extendFrac * 60;
-            }
-
-            const leftBaseX = centerX - halfWidth + (1 - yFrac) * halfWidth * (1 - wallAngle) - topExtension;
-            const rightBaseX = centerX + halfWidth - (1 - yFrac) * halfWidth * (1 - wallAngle) + topExtension;
-
-            // Fractal displacement: LOD octaves add finer, more natural rock detail
-            // while the magnitude stays constant so the canyon stays flyable.
-            const octaves = Math.max(3, Math.min(CONFIG.lodLevel, 16));
-            const dispMag = 12;
-            const leftDisp = fractalDetail(z * 0.01, y * 0.05, octaves) * dispMag;
-            const rightDisp = fractalDetail(z * 0.01 + 100, y * 0.05, octaves) * dispMag;
-
-            return {
-                leftWall: leftBaseX - leftDisp,
-                rightWall: rightBaseX + rightDisp,
-                canyonCenterX: centerX
+        // Everything about the canyon that depends on z alone. Meshing asks for
+        // the same z dozens of times in a row, so remember the last answer.
+        let columnCache = null;
+        function canyonColumn(z) {
+            if (columnCache && columnCache.z === z &&
+                columnCache.noise === noise && columnCache.pathNoise === pathNoise) return columnCache;
+            columnCache = {
+                z, noise, pathNoise,
+                center: getCanyonCenter(z),
+                half: (CONFIG.canyonWidth / 2) * getCanyonWidthMultiplier(z),
+                base: 0.12 + getCrossSectionShape(z) * 0.5,
+                rim: getCanyonRimHeight(z),
+                dip: noise.noise2D(z * 0.0035, 60.5) * 9,          // beds tilt gently
+                alcoveL: 3 + noise.fbm(z * 0.009, 3.3, 3) * 17,    // buttresses / alcoves
+                alcoveR: 3 + noise.fbm(z * 0.009, 83.3, 3) * 17,
+                ext: 0                                              // see floorExtent
             };
+            return columnCache;
         }
 
-        // Floor height at a world position, in one place so the drawn mesh and
-        // anything that reasons about the ground cannot drift apart (same contract
-        // as getWallX). Returns the pieces the mesh needs for colouring too.
-        function getFloorProfile(z, x) {
-            const centerX = getCanyonCenter(z);
-            const crossSection = getCrossSectionShape(z);
-            const halfWidth = (CONFIG.canyonWidth / 2) * getCanyonWidthMultiplier(z);
-            const localX = x - centerX;
-            const dist = Math.abs(localX) / halfWidth;
-            const octaves = Math.max(3, Math.min(CONFIG.lodLevel, 16));
-            const widthScale = getRiverWidthScale(z);
-            const inner = RIVER_WIDTH_FRAC * widthScale;
+        // Single source of truth for the canyon walls: horizontal distance from the
+        // canyon centre to the rock at (z, y). side is -1 (left) or +1 (right).
+        // The mesh, the crash test and the autopilot ALL call this, so what you see
+        // is what you hit -- including every buttress, gully and ledge.
+        const wallInfo = { strata: 0, gully: 0 };
+        function getWallOffset(z, y, side) {
+            const col = canyonColumn(z);
+            const key = side < 0 ? 0 : 100;
+            const strata = y + col.dip;
+            const run = strataSetback(strata);
+            const lift = smoothstep(0, 45, y);
 
-            // Bank terrain: the V/U profile, with fractal rock detail damped near the
-            // channel. A river has worked its floodplain flat, and full-amplitude
-            // noise down there also punched holes straight through the water surface.
-            const uShapeFloor = Math.pow(dist, 0.5) * 8;
-            const vShapeFloor = dist * 15;
-            const baseHeight = vShapeFloor * (1 - crossSection) + uShapeFloor * crossSection;
-            const detailAmp = 5 * smoothstep(inner, RIVER_BANK_FRAC * 1.2 * widthScale, dist);
-            const detail = fractalDetail(z * 0.01, x * 0.02, octaves) * detailAmp;
-            const bankHeight = baseHeight + detail;
+            // Overall V/U profile, stepped by the strata.
+            let offset = col.half * (col.base + (1 - col.base) * run / col.rim) + run * 0.13;
 
-            // River bed: a channel carved below WATER_LEVEL so the translucent water
-            // surface has real depth, blended into the banks over a wide smoothstep
-            // instead of dropping off the old one-cell, five-unit cliff.
-            const bedDetail = fractalDetail(z * 0.02, x * 0.05, Math.min(octaves, 6));
-            const bedHeight = WATER_LEVEL - RIVER_DEPTH + bedDetail * 0.8;
-            const bankT = smoothstep(inner, RIVER_BANK_FRAC * widthScale, dist);
-            let height = bedHeight + (Math.max(bankHeight, bedHeight) - bedHeight) * bankT;
+            // Buttresses and alcoves, tens of units across.
+            offset += (side < 0 ? col.alcoveL : col.alcoveR) * (0.5 + 0.5 * lift);
 
-            // Past the edge of the water mesh the ground has to stay above the
-            // waterline, or a noise dip out there becomes a dry pit that plainly
-            // should have been flooded.
-            const clampT = smoothstep(inner * 1.3, RIVER_SURFACE_FRAC * widthScale, dist);
-            const unclamped = height;
-            height = height * (1 - clampT) + Math.max(height, WATER_LEVEL + 0.4) * clampT;
+            // Runoff gullies: near-vertical grooves that wander a little.
+            const wander = noise.noise2D(z * 0.02 + key, y * 0.018) * 7;
+            const ridge = noise.ridged((z + wander) * 0.026 + key, y * 0.0025 + key, 3);
+            const gully = ridge * ridge;
+            offset += gully * 11 * (0.35 + 0.65 * lift);
 
-            return { height, bankT, detail, dist, raised: height - unclamped };
+            // Broken rock faces.
+            offset += noise.fbm(z * 0.07 + key, y * 0.1, 3) * 2;
+
+            wallInfo.strata = strata;
+            wallInfo.gully = gully;
+            return Math.max(offset, 9);
         }
 
-        // Backwards-compatible name used by collision + autopilot code.
-        function getActualWallPositions(z, y) {
-            return getWallX(z, y);
+        // World-space distance from a point to the nearer wall (negative = in rock).
+        function wallGap(x, y, z) {
+            const localX = x - canyonColumn(z).center;
+            return Math.min(getWallOffset(z, y, 1) - localX, getWallOffset(z, y, -1) + localX);
         }
 
-        // Calculate optimal flight path - the line the autopilot actually flies.
-        // Returns {x, y} position at given z
-        function getOptimalFlightPath(z, currentX = 0) {
-            return { x: racingLineX(z), y: autopilotTargetY(z) };
+        // Rows of the floor mesh reach this far, always just behind the wall foot.
+        function floorExtent(z) {
+            const col = canyonColumn(z);
+            if (!col.ext) col.ext = Math.max(getWallOffset(z, 14, -1), getWallOffset(z, 14, 1)) + 6;
+            return col.ext;
+        }
+
+        // The river: it wanders across the floor and varies in width.
+        function getRiver(z) {
+            const col = canyonColumn(z);
+            const half = THREE.MathUtils.clamp(
+                col.half * 0.34 * (1 + 0.45 * noise.fbm(z * 0.004, 41.7, 3)), 12, 42);
+            const room = Math.max(0, col.half * col.base - half);
+            return { x: col.center + noise.noise2D(z * 0.007, 77.7) * room * 1.3, half };
+        }
+
+        // Ground height. Smooth across the waterline, so the shore is a clean,
+        // natural line rather than noise poking up through the surface.
+        function getFloorHeight(z, x) {
+            const river = getRiver(z);
+            const side = x < river.x ? 0 : 50;
+            const edge = river.half * (1 + 0.14 * noise.fbm(z * 0.035, 20 + side, 2));
+            const d = Math.abs(x - river.x);
+            if (d < edge) {
+                const t = d / edge;
+                return WATER_LEVEL - RIVER_DEPTH * (1 - t * t);
+            }
+            const out = d - edge;
+            const bumps = noise.fbm(z * 0.03, x * 0.03, 4) * 4 * smoothstep(2, 22, out);
+            return WATER_LEVEL + 7 * (1 - Math.exp(-out / 22)) + bumps;
         }
 
         // ---------------------------------------------------------------------
         // Flight model
         // ---------------------------------------------------------------------
-        // TURN_RATE is the whole flight model: banking turns the heading, and
-        // the heading is what moves the plane.
-        //
-        // Everything below was tuned by running THIS code (not a re-implementation
-        // of it) closed-loop offline against checkCollisions(): 210 runs of 200 s,
-        // 30 random canyons x 0.5x-10x flight speed x 30/60/90/144 fps, 0 crashes.
-        // Versus the previous autopilot at the default 5x: mean throttle held
-        // 0.50 -> 1.00, mean |roll rate| 4.5 -> 1.1 rad/s, roll jerk 87 -> 7.
-        const TURN_RATE = 1.3;        // heading rad/s per unit of bank
+        // The plane has an airspeed and a flight path; the stick never touches
+        // either directly. It rolls the wings and changes how hard they lift.
+        // Lift acts along the plane's own "up", so level wings + pull climbs,
+        // banked wings + pull tightens the turn. Speed is held by the engine:
+        // climbing costs a few percent, diving returns it, hard turns bleed some.
+        const FLIGHT = {
+            G:            0.8,    // rad/s of flight-path curvature per g of lift
+            MAX_G:        4.4,
+            MIN_G:       -1.5,
+            PULL:         1.9,    // extra g with the stick held back
+            PUSH:        -1.7,
+            LIFT_RESP:    14,     // 1/s, how fast lift follows the stick
+            ROLL_RATE:    3.4,    // rad/s
+            ROLL_RESP:    18,     // 1/s, how fast the roll rate builds
+            MAX_BANK:     1.3,
+            MAX_CLIMB:    0.6,    // rad, steepest flight path
+            THRUST:       0.7,    // 1/s, how fast speed returns to the setting
+            CLIMB_DRAG:   0.07,   // speed fraction/s lost per unit of sin(climb)
+            TURN_DRAG:    0.008,  // speed fraction/s lost per (g^2 - 1)
+            FLOOR:        9,      // lowest / highest altitude; the flight path is
+            CEILING:      135     // eased level near these
+        };
+
+        function newFlightState() {
+            return { x: 0, y: 40, z: 0, heading: 0, gamma: 0, roll: 0, rollRate: 0, g: 1, v: 250 };
+        }
+        const flight = newFlightState();
+
+        // Advance a flight state. The real plane and the autopilot's look-ahead
+        // both run on this, so the autopilot predicts what will really happen.
+        //   cmd.rollRate or cmd.bank : roll demand
+        //   cmd.lift                 : vertical lift wanted (cos(gamma) = hold path)
+        //   cmd.pull                 : extra g from the stick
+        //   cmd.speed, cmd.thrust    : commanded airspeed and response
+        function stepFlight(s, cmd, dt) {
+            const F = FLIGHT;
+            const clamp = THREE.MathUtils.clamp;
+
+            const wantRate = cmd.rollRate !== undefined ? cmd.rollRate
+                : clamp((cmd.bank - s.roll) * 9, -F.ROLL_RATE, F.ROLL_RATE);
+            s.rollRate += (wantRate - s.rollRate) * (1 - Math.exp(-dt * F.ROLL_RESP));
+            s.roll += s.rollRate * dt;
+            if (Math.abs(s.roll) > F.MAX_BANK) {
+                s.roll = Math.sign(s.roll) * F.MAX_BANK;
+                s.rollRate = 0;
+            }
+
+            // Flight-path limits. They ease the plane level near the altitude limits
+            // by bending the path; they never throw away forward speed.
+            const steepest = Math.sin(F.MAX_CLIMB);
+            const hi = Math.asin(clamp((F.CEILING - s.y) * 1.6 / s.v, -0.2, steepest));
+            const lo = -Math.asin(clamp((s.y - F.FLOOR) * 1.8 / s.v, -0.2, steepest));
+            const pull = cmd.pull * clamp((cmd.pull > 0 ? hi - s.gamma : s.gamma - lo) / 0.2, 0, 1);
+
+            // Fly-by-wire trim supplies whatever lift holds the path in this bank.
+            const trim = cmd.lift / Math.max(0.2, Math.cos(s.roll));
+            const wantG = clamp(trim + pull, F.MIN_G, F.MAX_G);
+            s.g += (wantG - s.g) * (1 - Math.exp(-dt * F.LIFT_RESP));
+
+            s.heading -= F.G * s.g * Math.sin(s.roll) / Math.cos(s.gamma) * dt;
+            s.gamma += F.G * (s.g * Math.cos(s.roll) - Math.cos(s.gamma)) * dt;
+
+            const ease = 1 - Math.exp(-dt * 9);
+            if (s.gamma > hi) s.gamma += (hi - s.gamma) * ease;
+            else if (s.gamma < lo) s.gamma += (lo - s.gamma) * ease;
+
+            s.v += (cmd.thrust * (cmd.speed - s.v)
+                - s.v * F.CLIMB_DRAG * Math.sin(s.gamma)
+                - s.v * F.TURN_DRAG * Math.max(0, s.g * s.g - 1)) * dt;
+            s.v = Math.max(5, s.v);
+
+            const ground = s.v * Math.cos(s.gamma);
+            s.x -= Math.sin(s.heading) * ground * dt;
+            s.z -= Math.cos(s.heading) * ground * dt;
+            s.y += Math.sin(s.gamma) * s.v * dt;
+        }
+
+        // Smallest distance from either wingtip to rock.
+        function wingtipGap(s) {
+            const across = PLANE_DIMS.wingspan * Math.cos(s.roll);
+            const dx = across * Math.cos(s.heading);
+            const dz = -across * Math.sin(s.heading);
+            const dy = -PLANE_DIMS.wingspan * Math.sin(s.roll);
+            return Math.min(
+                wallGap(s.x + dx, s.y + dy, s.z + dz),
+                wallGap(s.x - dx, s.y - dy, s.z - dz)
+            );
+        }
+
+        // ---------------------------------------------------------------------
+        // Autopilot
+        // ---------------------------------------------------------------------
+        // clear:  gap the wingtips keep to the rock when the line runs along a wall
+        // cruise: preferred altitude (lower = narrower canyon, closer to everything)
+        // hug:    0 = middle of the canyon, 1 = right along the inside wall of bends
+        // grip:   how firmly it is held there against the straightest line
+        const AGGRESSION = {
+            cautious:   { label: 'Cautious',   clear: 20,  cruise: 66, hug: 0, grip: 1 },
+            balanced:   { label: 'Balanced',   clear: 13,  cruise: 54, hug: 0.4, grip: 1 },
+            bold:       { label: 'Bold',       clear: 8,   cruise: 42, hug: 0.7, grip: 1.3 },
+            aggressive: { label: 'Aggressive', clear: 5,   cruise: 31, hug: 0.9, grip: 1.6 },
+            insane:     { label: 'Insane',     clear: 2.8, cruise: 21, hug: 1, grip: 2 }
+        };
+        // How firmly the line is drawn to that position. Faster means gentler, so
+        // the swings from wall to wall stay within what the plane can turn.
+        function hugPull() {
+            return 0.0012 * getAggression().grip * Math.pow(Math.max(1, CONFIG.flightSpeed / 4), -3);
+        }
+        function getAggression() {
+            return AGGRESSION[CONFIG.aggression] || AGGRESSION.balanced;
+        }
+
         const AP = {
-            MAX_BANK:      1.4,       // hard bank limit
-            ROLL_LERP:     7,         // how fast the bank chases its command
-            ROLL_RATE:     4,         // rad/s cap on bank change -- kills snapping
-            WN_LEN:        100,       // tracker bandwidth = speed / WN_LEN
-            WN_MIN:        0.9,
-            WN_MAX:        2.8,
-            ZETA:          1.15,      // >1: approaches the line without overshoot
-            LEAD_T:        0.15,      // s of curvature lead, covers the roll lag
-            BARRIER_FRAC:  0.5,       // wall push-back starts this far off-centre
-            BARRIER_K:     6,
-            SMOOTH_W:      80,        // racing-line smoothing window (world units)
-            SMOOTH_CLAMP:  0.3,       // ...but never leave the middle of the corridor
-            CRUISE:        52,        // preferred altitude
-            WANT:          24,        // corridor half-width worth climbing for
-            PRED_T:        1.6,       // s of flight path predicted for the throttle
-            PRED_STEPS:    16,
-            SAFE_MARGIN:   16,        // wingtip clearance the prediction must keep
-            SF_STEP:       0.06,      // throttle probe size
-            MIN_FRAC:      0.25,      // never crawl below this share of the request
-            DECEL:         2.0,       // throttle units per second
-            ACCEL:         0.6
+            MAX_BANK:   1.25,
+            WN_LEN:     60,       // tracker bandwidth = speed / WN_LEN
+            WN_MIN:     1.2,
+            WN_MAX:     2.0,
+            ZETA:       1.1,      // >1: joins the line without overshoot
+            LEAD_T:     0.24,     // s of curvature lead, covers the roll lag
+            PRED_T:     2.4,      // s of flight predicted for the throttle
+            PRED_STEPS: 32,
+            SF_STEP:    0.06,     // throttle probe size
+            MIN_FRAC:   0.2,      // never crawl below this share of the request
+            DECEL:      2.5,      // throttle fraction per second
+            ACCEL:      0.6,
+            THRUST:     3         // autopilot works the throttle and speedbrake
         };
 
         let autopilotThrottle = 1;    // share of the requested speed being flown
 
-        // Corridor half-width that checkCollisions() actually enforces at (z, y).
-        // The autopilot is flown against this exact number, so it can never
-        // disagree with the crash test about where the walls are.
-        function corridorHalfWidth(z, y) {
-            const halfWidth = (CONFIG.canyonWidth / 2) * getCanyonWidthMultiplier(z);
-            const yFrac = y / getCanyonRimHeight(z);
-            const baseAngle = 0.15 + getCrossSectionShape(z) * 0.6;
-            return halfWidth - (1 - yFrac) * halfWidth * (1 - baseAngle);
+        // The line the autopilot flies: the straightest curve that still keeps the
+        // chosen clearance from the rock (a racing line). It swings wide into bends
+        // and clips the inside of them, and how close it clips is AGGRESSION.clear.
+        // Stored as nodes every PATH_DS units of -z, extended as the plane flies.
+        const PATH_DS = 20;
+        const PATH_BEHIND = 6;
+        const PATH_AHEAD = 95;
+        let pathNodes = [];
+        let pathStart = 0;            // node index of pathNodes[0]
+        let pathNeedY = new Map();    // node index -> lowest altitude that fits
+
+        function resetAutopilotPath() {
+            pathNodes = [];
+            pathSolved = 0;
+            pathNeedY.clear();
         }
 
-        // The line the autopilot flies: the canyon centre smoothed over a
-        // window. The short-wavelength wiggle in the centreline is what used to
-        // make the plane saw back and forth; smoothing it out means the same
-        // canyon can be flown with slow, shallow banking. The offset smoothing
-        // introduces is clamped to the middle of the corridor, so the racing
-        // line is always somewhere the plane comfortably fits.
-        function racingLineX(z) {
-            const w = AP.SMOOTH_W;
-            const c = getCanyonCenter(z);
-            const avg = (getCanyonCenter(z - w) + getCanyonCenter(z + w) +
-                         2 * (getCanyonCenter(z - w / 2) + getCanyonCenter(z + w / 2)) +
-                         3 * c) / 9;
-            const lim = Math.min(25, AP.SMOOTH_CLAMP * corridorHalfWidth(z, AP.CRUISE));
-            return c + THREE.MathUtils.clamp(avg - c, -lim, lim);
-        }
-
-        // Altitude to hold. The canyon is V-shaped, so it gets WIDER with
-        // height: when the corridor ahead is tight the cheapest fix is to climb
-        // a little rather than to slow down.
-        function autopilotTargetY(z) {
-            let needY = AP.CRUISE;
-            for (let s = 0; s <= 5; s++) {
-                const zs = z - s * 60;
-                const halfWidth = (CONFIG.canyonWidth / 2) * getCanyonWidthMultiplier(zs);
-                const baseAngle = 0.15 + getCrossSectionShape(zs) * 0.6;
-                // invert corridorHalfWidth(zs, y) = AP.WANT for y
-                const yFrac = (AP.WANT / halfWidth - baseAngle) / (1 - baseAngle);
-                needY = Math.max(needY, getCanyonRimHeight(zs) * yFrac);
+        // Lowest altitude >= cruise at which the plane fits with its clearance.
+        function pathNeed(k) {
+            let y = pathNeedY.get(k);
+            if (y === undefined) {
+                const a = getAggression();
+                const z = -k * PATH_DS;
+                const want = 2 * (PLANE_DIMS.wingspan + a.clear) + 8;
+                y = a.cruise;
+                while (y < 112 && getWallOffset(z, y - 4, -1) + getWallOffset(z, y - 4, 1) < want) y += 4;
+                pathNeedY.set(k, y);
             }
-            return THREE.MathUtils.clamp(needY, 22, CONFIG.canyonHeight - 114);
+            return y;
         }
 
-        // Bank the tracker wants at this state: a curvature feed-forward that
-        // carries the bend, a critically damped PD that removes any drift off
-        // the line, and a soft barrier that only bites near a wall. Because the
-        // feed-forward does the work, the PD correction stays small -- and small
-        // corrections are what smooth flying looks like.
-        function autopilotBank(x, y, z, heading, v) {
-            const cosH = Math.max(0.25, Math.cos(heading));
-            const H = 30;    // wide stencil: derivatives of the path, not of the noise
-            const line = racingLineX(z);
-            const slope = (racingLineX(z + H) - racingLineX(z - H)) / (2 * H);
-            const zf = z - THREE.MathUtils.clamp(v * AP.LEAD_T, 25, 160);
-            const curv = (racingLineX(zf + H) - 2 * racingLineX(zf) + racingLineX(zf - H)) / (H * H);
-
-            const wn = THREE.MathUtils.clamp(v / AP.WN_LEN, AP.WN_MIN, AP.WN_MAX);
-            const off = x - line;
-            const offRate = -v * Math.sin(heading) + v * slope * cosH;
-            let accel = curv * (v * cosH) * (v * cosH) - wn * wn * off - 2 * AP.ZETA * wn * offRate;
-
-            const half = corridorHalfWidth(z, y);
-            const safe = half * AP.BARRIER_FRAC;
-            if (Math.abs(off) > safe) {
-                const t = (Math.abs(off) - safe) / Math.max(1, half - safe);
-                accel -= Math.sign(off) * AP.BARRIER_K * t * t * wn * wn * half;
+        // Plan again from here on (new aggressiveness, or autopilot just engaged).
+        // The stretch right in front of the plane is kept, or laid along its current
+        // course, so the new plan blends in ahead instead of jumping sideways.
+        let pathSolved = 0;           // nodes before this index are settled
+        function replanAutopilotPath(fromPlane) {
+            pathNeedY.clear();
+            if (fromPlane || pathNodes.length === 0) {
+                pathStart = Math.floor(-flight.z / PATH_DS) - PATH_BEHIND;
+                pathNodes = [];
+                const slope = THREE.MathUtils.clamp(Math.tan(flight.heading), -1.5, 1.5);
+                for (let i = 0; i < PATH_BEHIND + 2; i++) {
+                    const x = flight.x + slope * (-(pathStart + i) * PATH_DS - flight.z);
+                    pathNodes.push({ x, y: flight.y, lo: x, hi: x, goal: x });
+                }
+            } else {
+                pathNodes.length = Math.min(pathNodes.length,
+                    PATH_BEHIND + 3 + Math.ceil(flight.v * 0.9 / PATH_DS));
             }
-            // lateral acceleration -> turn rate -> bank
-            return THREE.MathUtils.clamp(accel / (v * cosH * TURN_RATE), -AP.MAX_BANK, AP.MAX_BANK);
+            pathSolved = pathNodes.length;
         }
 
-        // Fly this same model forward at a candidate speed and report the
-        // tightest wingtip clearance it would end up with. This is what keeps
-        // the throttle open: the plane backs off only when the path it would
-        // actually fly does not fit, not merely because a wall is nearby.
-        function predictedMargin(pos, heading, roll, v) {
-            let x = pos.x, z = pos.z, h = heading, r = roll;
-            const y = pos.y;
-            const dt = AP.PRED_T / AP.PRED_STEPS;
+        function makePathNode(k, previous) {
+            // Widen each climb, then average: always >= the need, never abrupt.
+            const R = 6;
+            let y = 0;
+            for (let j = -R; j <= R; j++) {
+                let m = 0;
+                for (let i = -R; i <= R; i++) m = Math.max(m, pathNeed(k + j + i));
+                y += m;
+            }
+            y /= 2 * R + 1;
+            if (previous) y = THREE.MathUtils.clamp(y, previous.y - 3, previous.y + 6);
+
+            // Free corridor for the plane's centre, over this node's stretch.
+            let lo = -Infinity;
+            let hi = Infinity;
+            for (let i = -1; i <= 1; i++) {
+                const z = -k * PATH_DS + i * 7;
+                const c = getCanyonCenter(z);
+                for (let j = -1; j <= 1; j++) {
+                    lo = Math.max(lo, c - getWallOffset(z, y + j * 5, -1));
+                    hi = Math.min(hi, c + getWallOffset(z, y + j * 5, 1));
+                }
+            }
+            const mid = (lo + hi) / 2;
+            // Keep the chosen clearance, or in a narrows as much of it as fits while
+            // still leaving the line some room to stay smooth.
+            const room = Math.max(0, (hi - lo) / 2 - PLANE_DIMS.wingspan);
+            const free = Math.max(room - getAggression().clear, room * 0.4);
+            lo = mid - free;
+            hi = mid + free;
+
+            // Which way does the canyon bend here, on the scale of a turn?
+            const zc = -k * PATH_DS;
+            const bend = (getCanyonCenter(zc - 140) + getCanyonCenter(zc + 140)) / 2 - getCanyonCenter(zc);
+            const inside = THREE.MathUtils.clamp(bend / 12, -1, 1) * getAggression().hug;
+            const goal = mid + inside * (hi - lo) / 2;
+            return { x: goal, y, lo, hi, goal };
+        }
+
+        function updateAutopilotPath(z) {
+            const first = Math.floor(-z / PATH_DS) - PATH_BEHIND;
+            if (pathNodes.length && (first < pathStart || first >= pathStart + pathNodes.length)) resetAutopilotPath();
+            const fresh = pathNodes.length === 0;
+            if (fresh) pathStart = first;
+            while (pathStart < first) {
+                pathNeedY.delete(pathStart - 13);
+                pathNodes.shift();
+                pathStart++;
+            }
+            let added = false;
+            while (pathNodes.length < PATH_BEHIND + PATH_AHEAD) {
+                pathNodes.push(makePathNode(pathStart + pathNodes.length, pathNodes[pathNodes.length - 1]));
+                added = true;
+            }
+            if (!added) return;
+
+            // Minimise bending subject to the corridor (projected SOR). Nodes the
+            // plane has reached stay put, so the line never moves under it.
+            const n = pathNodes.length;
+            // Average each target with its neighbours: gullies and ledges should not
+            // make the line twitch.
+            const goals = pathNodes.map((p, i) => {
+                let sum = 0;
+                let count = 0;
+                for (let j = Math.max(0, i - 4); j <= Math.min(n - 1, i + 4); j++, count++) sum += pathNodes[j].goal;
+                return sum / count;
+            });
+            const pull = hugPull();
+            const begin = pathSolved || (fresh ? 2 : PATH_BEHIND + 3);
+            for (let sweep = fresh || pathSolved ? 1500 : 80; sweep > 0; sweep--) {
+                for (let i = begin; i < n - 1; i++) {
+                    const p = pathNodes[i];
+                    const a = pathNodes[i - 1].x;
+                    const b = pathNodes[i + 1].x;
+                    let t = i < n - 2
+                        ? (4 * (a + b) - pathNodes[i - 2].x - pathNodes[i + 2].x) / 6
+                        : (a + b) / 2;
+                    t += (goals[i] - t) * pull;
+                    p.x = THREE.MathUtils.clamp(p.x + 1.5 * (t - p.x), p.lo, p.hi);
+                }
+            }
+            pathSolved = 0;
+        }
+
+        // Cubic B-spline through the nodes: position, slope and curvature are all
+        // continuous, which is what keeps the banking smooth.
+        const pathPoint = { x: 0, slope: 0, curv: 0, y: 0, ySlope: 0 };
+        function samplePath(z) {
+            const u = THREE.MathUtils.clamp(-z / PATH_DS - pathStart, 1, pathNodes.length - 2.001);
+            const i = Math.floor(u);
+            const t = u - i;
+            const p0 = pathNodes[i - 1], p1 = pathNodes[i], p2 = pathNodes[i + 1], p3 = pathNodes[i + 2] || p2;
+            const s = 1 - t;
+            const w0 = s * s * s / 6, w3 = t * t * t / 6;
+            const w1 = (3 * t * t * t - 6 * t * t + 4) / 6, w2 = 1 - w0 - w1 - w3;
+            const d0 = -s * s / 2, d1 = (3 * t * t - 4 * t) / 2, d3 = t * t / 2, d2 = -d0 - d1 - d3;
+            pathPoint.x = w0 * p0.x + w1 * p1.x + w2 * p2.x + w3 * p3.x;
+            pathPoint.y = w0 * p0.y + w1 * p1.y + w2 * p2.y + w3 * p3.y;
+            // d/dz: node index grows as z falls, hence the minus signs.
+            pathPoint.slope = -(d0 * p0.x + d1 * p1.x + d2 * p2.x + d3 * p3.x) / PATH_DS;
+            pathPoint.ySlope = -(d0 * p0.y + d1 * p1.y + d2 * p2.y + d3 * p3.y) / PATH_DS;
+            pathPoint.curv = (s * p0.x + (3 * t - 2) * p1.x + (1 - 3 * t) * p2.x + t * p3.x) / (PATH_DS * PATH_DS);
+            return pathPoint;
+        }
+
+        // Point on the autopilot's line at a given z.
+        function getOptimalFlightPath(z) {
+            const p = samplePath(z);
+            return { x: p.x, y: p.y };
+        }
+
+        // Stick and bank to follow the line: a curvature feed-forward carries the
+        // bend and a damped PD removes drift, so corrections stay small.
+        function autopilotCommand(s, cmd) {
+            const clamp = THREE.MathUtils.clamp;
+            const cosH = Math.max(0.25, Math.cos(s.heading));
+            const along = s.v * cosH;
+            const curv = samplePath(s.z - along * AP.LEAD_T).curv;
+            const line = samplePath(s.z);
+
+            const wn = clamp(s.v / AP.WN_LEN, AP.WN_MIN, AP.WN_MAX);
+            const off = s.x - line.x;
+            const offRate = -s.v * Math.sin(s.heading) + along * line.slope;
+            let accel = curv * along * along
+                - wn * wn * clamp(off, -40, 40) - 2 * AP.ZETA * wn * offRate;
+            // Drifting close to one wall: lean away from it. Kept small and one-sided,
+            // since pushing from both walls at once makes the plane saw in narrows.
+            const keep = Math.min(5, getAggression().clear * 0.7) + PLANE_DIMS.wingspan;
+            const local = s.x - canyonColumn(s.z).center;
+            const right = getWallOffset(s.z, s.y, 1) - local;
+            const left = getWallOffset(s.z, s.y, -1) + local;
+            const near = Math.min(left, right);
+            const push = Math.min(keep - near, Math.abs(right - left) / 2);
+            if (push > 0) accel += (left < right ? 2 : -2) * wn * wn * push;
+
+            // Heading rate that produces that sideways acceleration relative to a line
+            // which may itself be running diagonally across the canyon.
+            const grip = Math.max(0.3, cosH + line.slope * Math.sin(s.heading));
+            const side = accel / (s.v * grip * FLIGHT.G);
+
+            const climb = clamp(((line.y - s.y) * 1.5 - along * line.ySlope) / s.v, -0.35, 0.35);
+            // Never unload the wing much: without lift there is nothing to turn with.
+            cmd.lift = clamp(Math.cos(s.gamma) + (climb - s.gamma) * 3 / FLIGHT.G, 0.7, 1.8);
+            cmd.bank = clamp(Math.atan2(side, cmd.lift), -AP.MAX_BANK, AP.MAX_BANK);
+            cmd.pull = 0;
+            cmd.rollRate = undefined;
+            cmd.thrust = AP.THRUST;
+            return cmd;
+        }
+
+        // Fly the real flight model forward at a candidate speed and report the
+        // tightest wingtip gap. The plane slows only when the path it would
+        // actually fly does not fit, not merely because a wall is close.
+        const predState = {};
+        const predCmd = {};
+        function predictedMargin(state, speed) {
+            Object.assign(predState, state);
+            // Fine enough at any speed not to step over a spur of rock.
+            const steps = THREE.MathUtils.clamp(Math.ceil(speed * AP.PRED_T / 18), AP.PRED_STEPS, 66);
+            const dt = AP.PRED_T / steps;
             let worst = Infinity;
-            for (let i = 0; i < AP.PRED_STEPS; i++) {
-                const cmd = autopilotBank(x, y, z, h, v);
-                const step = (cmd - r) * Math.min(1, dt * AP.ROLL_LERP);
-                r += THREE.MathUtils.clamp(step, -AP.ROLL_RATE * dt, AP.ROLL_RATE * dt);
-                h -= r * TURN_RATE * dt;
-                x -= Math.sin(h) * v * dt;
-                z -= Math.cos(h) * v * dt;
-                const tipY = y - PLANE_DIMS.wingspan * Math.abs(Math.sin(r));
-                const reach = Math.abs(x - getCanyonCenter(z)) + PLANE_DIMS.wingspan * Math.abs(Math.cos(r));
-                worst = Math.min(worst, corridorHalfWidth(z, tipY) - 2 - reach);
+            for (let i = 0; i < steps; i++) {
+                autopilotCommand(predState, predCmd);
+                predCmd.speed = speed;
+                stepFlight(predState, predCmd, dt);
+                worst = Math.min(worst, wingtipGap(predState));
             }
             return worst;
+        }
+
+        // Gap the prediction must keep: part of the clearance, plus a little for speed.
+        function safeMargin(requested) {
+            return getAggression().clear * 0.5 + requested * 0.002;
+        }
+
+        // Hold the requested speed, giving some up only when the next AP.PRED_T
+        // seconds would not fit. Probing one notch faster every frame means the
+        // plane is back at full speed as soon as the canyon opens up.
+        function updateAutopilotThrottle(s, requested, dt) {
+            const safe = safeMargin(requested);
+            const faster = Math.min(1, autopilotThrottle + AP.SF_STEP);
+            let wanted;
+            if (predictedMargin(s, requested * faster) >= safe) wanted = faster;
+            else if (predictedMargin(s, requested * autopilotThrottle) >= safe) wanted = autopilotThrottle;
+            else wanted = autopilotThrottle - AP.SF_STEP;
+            wanted = THREE.MathUtils.clamp(wanted, AP.MIN_FRAC, 1);
+            const rate = (wanted < autopilotThrottle ? AP.DECEL : AP.ACCEL) * dt;
+            autopilotThrottle += THREE.MathUtils.clamp(wanted - autopilotThrottle, -rate, rate);
+        }
+
+        // Put the plane on the autopilot's line at the start of the canyon.
+        function resetFlight() {
+            autopilotThrottle = 1;
+            resetAutopilotPath();
+            Object.assign(flight, newFlightState());
+            updateAutopilotPath(0);
+            const p = samplePath(0);
+            flight.x = p.x;
+            flight.y = p.y;
+            flight.heading = Math.atan(p.slope);
+            // Enter already banked for the first bend, at a speed that fits it.
+            const requested = 50 * CONFIG.flightSpeed;
+            const safe = safeMargin(requested) * 2;
+            for (; autopilotThrottle > 0.3; autopilotThrottle -= 0.1) {
+                flight.v = requested * autopilotThrottle;
+                flight.roll = 0;
+                flight.roll = autopilotCommand(flight, {}).bank;
+                flight.g = 1 / Math.cos(flight.roll);
+                if (predictedMargin(flight, flight.v) >= safe) break;
+            }
+        }
+
+        // Has the plane hit anything? Same rock and ground that are drawn.
+        function hasCrashed(s) {
+            if (wingtipGap(s) < 0.3) return true;
+            if (wallGap(s.x, s.y, s.z) < PLANE_DIMS.fuselageRadius + 0.5) return true;
+            const ground = Math.max(WATER_LEVEL, getFloorHeight(s.z, s.x));
+            if (s.y < ground + 1.5) return true;
+            const dip = PLANE_DIMS.wingspan * Math.abs(Math.sin(s.roll));
+            return s.y - dip < ground + 0.3;
         }
 
         // Initialize the game
@@ -2122,7 +2422,7 @@
             scene = new THREE.Scene();
 
             // Camera
-            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 3000);
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 1, 3000);
             camera.position.set(0, 10, 30);
 
             // Renderer
@@ -2137,14 +2437,16 @@
             document.getElementById('game-container').appendChild(renderer.domElement);
 
             // Create game elements
-            createWaterMaterial();   // must exist before canyon segments are built
+            noiseTexture = createNoiseTexture();
+            createRockMaterial();    // both must exist before canyon segments are built
+            createWaterMaterial();
             createSkybox();
             setupLighting();
             await createAircraft();  // Wait for aircraft to load
             createInitialCanyon();
 
-            // Start pointing down the canyon, not across it.
-            heading = Math.atan((racingLineX(60) - racingLineX(-60)) / 120);
+            resetFlight();
+            poseAircraft();
             updateHUD();
 
             // Event listeners
@@ -2159,7 +2461,7 @@
         const TIME_OF_DAY = {
             morning: {
                 sky:  { top: 0x6fa8d6, horizon: 0xcfe0ea, exponent: 0.55 },
-                fog:  { color: 0xc2d6e2, density: 0.0016 },
+                fog:  { color: 0xb4c8d6, density: 0.0011 },
                 sunDir: [120, 55, -120],
                 sunGlow: 0.35, sunGlowPow: 220.0, sunColor: 0xffe3b0,
                 ambient: { color: 0x9fb6cf, intensity: 0.55 },
@@ -2170,7 +2472,7 @@
                 light:   { color: 0xffe0b8, intensity: 1.6 },
                 sunAngle: 0.9994,
                 exposure: 1.05,
-                water: { deep: [0.03, 0.09, 0.15], shallow: [0.10, 0.27, 0.34], sky: [0.66, 0.78, 0.88], sun: [1.0, 0.86, 0.64], opacity: 0.74 }
+                water: { deep: [0.012, 0.040, 0.038], shallow: [0.070, 0.095, 0.065], foam: [0.50, 0.52, 0.50] }
             },
             noon: {
                 sky:  { top: 0x2f7fd8, horizon: 0xbcd8ef, exponent: 0.7 },
@@ -2183,20 +2485,20 @@
                 light:   { color: 0xffffff, intensity: 2.6 },
                 sunAngle: 0.9997,
                 exposure: 1.0,
-                water: { deep: [0.02, 0.11, 0.22], shallow: [0.11, 0.34, 0.46], sky: [0.42, 0.63, 0.92], sun: [1.0, 1.0, 0.96], opacity: 0.7 }
+                water: { deep: [0.015, 0.065, 0.062], shallow: [0.105, 0.150, 0.100], foam: [0.75, 0.78, 0.76] }
             },
             sunset: {
-                sky:  { top: 0x241a3a, horizon: 0xff7a38, exponent: 0.9 },
-                fog:  { color: 0xc9784a, density: 0.0013 },
+                sky:  { top: 0x4a4a78, horizon: 0xf09a62, exponent: 0.6 },
+                fog:  { color: 0xd09a78, density: 0.0010 },
                 sunDir: [-220, 22, -110],
                 sunGlow: 0.6, sunGlowPow: 90.0, sunColor: 0xff6a2a,
                 ambient: { color: 0xa9705a, intensity: 0.4 },
                 bounce:  { color: 0x5a3526, intensity: 0.28 },
                 fill:    { color: 0x6a74a8, intensity: 0.55 },
-                light:   { color: 0xff5a28, intensity: 1.5 },
+                light:   { color: 0xffa564, intensity: 2.4 },
                 sunAngle: 0.9975,
                 exposure: 1.15,
-                water: { deep: [0.05, 0.05, 0.10], shallow: [0.24, 0.13, 0.16], sky: [0.95, 0.52, 0.32], sun: [1.0, 0.46, 0.20], opacity: 0.78 }
+                water: { deep: [0.016, 0.026, 0.032], shallow: [0.070, 0.055, 0.045], foam: [0.45, 0.33, 0.28] }
             }
         };
 
@@ -2204,133 +2506,343 @@
             return TIME_OF_DAY[CONFIG.timeOfDay] || TIME_OF_DAY.morning;
         }
 
-        // Build the animated water surface material once. Ripples, fresnel
-        // reflection and a moving sun glint are all computed in the shader, so it
-        // costs almost nothing per frame (only the uTime uniform is updated).
+        // Tileable noise shared by the rock and water shaders. RG holds the slope of
+        // a fractal height field, B its height, A a second, unrelated field. Being a
+        // mipmapped texture, detail fades out with distance instead of shimmering.
+        function createNoiseTexture() {
+            const N = 256;
+            const lattice = [];
+            for (let i = 0; i < 2; i++) {
+                const g = new Float32Array(128 * 128 * 2);
+                for (let k = 0; k < 128 * 128; k++) {
+                    const a = Math.random() * Math.PI * 2;
+                    g[k * 2] = Math.cos(a);
+                    g[k * 2 + 1] = Math.sin(a);
+                }
+                lattice.push(g);
+            }
+            const field = (g, falloff) => {
+                const out = new Float32Array(N * N);
+                let amp = 1;
+                for (let period = 8; period <= 128; period *= 2, amp *= falloff) {
+                    const dot = (ix, iy, dx, dy) => {
+                        const k = ((iy % period) * 128 + (ix % period)) * 2;
+                        return g[k] * dx + g[k + 1] * dy;
+                    };
+                    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+                        const fx = x / N * period, fy = y / N * period;
+                        const ix = Math.floor(fx), iy = Math.floor(fy);
+                        const dx = fx - ix, dy = fy - iy;
+                        const u = dx * dx * dx * (dx * (dx * 6 - 15) + 10);
+                        const v = dy * dy * dy * (dy * (dy * 6 - 15) + 10);
+                        const a = dot(ix, iy, dx, dy), b = dot(ix + 1, iy, dx - 1, dy);
+                        const c = dot(ix, iy + 1, dx, dy - 1), d = dot(ix + 1, iy + 1, dx - 1, dy - 1);
+                        out[y * N + x] += amp * (a + (b - a) * u + ((c + (d - c) * u) - (a + (b - a) * u)) * v);
+                    }
+                }
+                return out;
+            };
+            const h = field(lattice[0], 0.55);
+            const h2 = field(lattice[1], 0.6);
+            const data = new Uint8Array(N * N * 4);
+            const byte = (v) => Math.max(0, Math.min(255, Math.round((v * 0.5 + 0.5) * 255)));
+            for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+                const k = y * N + x;
+                const sx = h[y * N + (x + 1) % N] - h[y * N + (x + N - 1) % N];
+                const sy = h[((y + 1) % N) * N + x] - h[((y + N - 1) % N) * N + x];
+                data[k * 4] = byte(sx * 5);
+                data[k * 4 + 1] = byte(sy * 5);
+                data[k * 4 + 2] = byte(h[k] * 1.3);
+                data[k * 4 + 3] = byte(h2[k] * 1.3);
+            }
+            const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+            tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+            tex.magFilter = THREE.LinearFilter;
+            tex.minFilter = THREE.LinearMipmapLinearFilter;
+            tex.generateMipmaps = true;
+            tex.anisotropy = 8;
+            tex.needsUpdate = true;
+            return tex;
+        }
+
+        // Colour of the rock column by height, straight from the STRATA table.
+        function createStrataTexture() {
+            const W = 512;
+            const data = new Uint8Array(W * 4);
+            const color = new THREE.Color();
+            const next = new THREE.Color();
+            for (let i = 0; i < W; i++) {
+                const y = (i + 0.5) / W * STRATA_MAX;
+                let top = 0;
+                let k = 0;
+                while (k < STRATA.length - 1 && y > top + STRATA[k][0]) top += STRATA[k++][0];
+                color.setHex(STRATA[k][2]);
+                // Thin beds within each layer.
+                const v = 1 + 0.10 * Math.sin(y * 1.9 + k * 2.1) + 0.07 * Math.sin(y * 0.83 + k);
+                next.copy(color).multiplyScalar(v).convertLinearToSRGB();
+                data[i * 4] = Math.min(255, next.r * 255);
+                data[i * 4 + 1] = Math.min(255, next.g * 255);
+                data[i * 4 + 2] = Math.min(255, next.b * 255);
+                data[i * 4 + 3] = 255;
+            }
+            const tex = new THREE.DataTexture(data, W, 1, THREE.RGBAFormat);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.magFilter = THREE.LinearFilter;
+            tex.minFilter = THREE.LinearMipmapLinearFilter;
+            tex.generateMipmaps = true;
+            tex.needsUpdate = true;
+            return tex;
+        }
+
+        let noiseTexture = null;
+        let rockMaterial = null;
+
+        // One material for walls, rim and floor, so they meet without a seam. The
+        // geometry carries the big shapes; bedding, cracks, desert varnish, dust,
+        // scrub and wet shoreline are worked out per pixel in world space.
+        // aRock = (height in the strata column, crevice darkness, 0 wall / 1 floor)
+        function createRockMaterial() {
+            const strataTexture = createStrataTexture();
+            rockMaterial = new THREE.MeshStandardMaterial({
+                roughness: 0.93,
+                metalness: 0,
+                envMapIntensity: 0.65
+            });
+            rockMaterial.onBeforeCompile = (shader) => {
+                shader.uniforms.uNoise = { value: noiseTexture };
+                shader.uniforms.uStrata = { value: strataTexture };
+                shader.vertexShader = shader.vertexShader
+                    .replace('#include <common>', `#include <common>
+                        attribute vec3 aRock;
+                        varying vec3 vRock;
+                        varying vec3 vRockPos;
+                        varying vec3 vRockNormal;`)
+                    .replace('#include <begin_vertex>', `#include <begin_vertex>
+                        vRock = aRock;
+                        vRockPos = (modelMatrix * vec4(position, 1.0)).xyz;
+                        vRockNormal = normal;`);
+                shader.fragmentShader = shader.fragmentShader
+                    .replace('#include <common>', `#include <common>
+                        uniform sampler2D uNoise;
+                        uniform sampler2D uStrata;
+                        varying vec3 vRock;
+                        varying vec3 vRockPos;
+                        varying vec3 vRockNormal;
+
+                        // Slope of the noise field projected from the three axes.
+                        vec3 rockSlope(vec3 w, float s, float sy) {
+                            vec2 a = texture2D(uNoise, vRockPos.zy * vec2(s, sy)).rg * 2.0 - 1.0;
+                            vec2 b = texture2D(uNoise, vRockPos.xy * vec2(s, sy)).rg * 2.0 - 1.0;
+                            vec2 c = texture2D(uNoise, vRockPos.xz * s).rg * 2.0 - 1.0;
+                            return w.x * vec3(0.0, a.y, a.x) + w.z * vec3(b.x, b.y, 0.0) + w.y * vec3(c.x, 0.0, c.y);
+                        }`)
+                    .replace('#include <color_fragment>', `#include <color_fragment>
+                        vec3 rN = normalize(vRockNormal);
+                        vec3 rW = pow(abs(rN), vec3(4.0));
+                        rW /= rW.x + rW.y + rW.z;
+                        float along = vRockPos.z + vRockPos.x * 0.6;
+                        float isFloor = vRock.z;
+                        float above = vRockPos.y - ${WATER_LEVEL.toFixed(1)};
+
+                        vec4 broad = texture2D(uNoise, vec2(along * 0.0037, vRockPos.y * 0.0061));
+                        vec4 bed = texture2D(uNoise, vec2(along * 0.0023, vRock.x * 0.037));
+                        vec4 streak = texture2D(uNoise, vec2(along * 0.021, vRockPos.y * 0.0013));
+                        vec4 ground = texture2D(uNoise, vRockPos.xz * 0.013);
+                        vec4 grain = texture2D(uNoise, vRockPos.xz * 0.11);
+
+                        // Bedded rock, its layer boundaries slightly uneven.
+                        float column = vRock.x + (broad.b - 0.5) * 5.0;
+                        vec3 rock = texture2D(uStrata, vec2(column / ${STRATA_MAX.toFixed(1)}, 0.5)).rgb;
+                        rock *= 0.72 + 0.56 * bed.b;
+                        rock *= 0.82 + 0.36 * broad.a;
+
+                        // Desert varnish: dark mineral stains running down the cliffs.
+                        float steep = 1.0 - smoothstep(0.25, 0.6, rN.y);
+                        float stain = smoothstep(0.54, 0.74, streak.a) * smoothstep(0.35, 0.6, broad.a);
+                        rock = mix(rock, rock * vec3(0.36, 0.31, 0.32), stain * steep * 0.75);
+
+                        // Dust and rubble settle on ledges, with scrub on the flats.
+                        vec3 dust = mix(vec3(0.38, 0.17, 0.085), vec3(0.50, 0.29, 0.16), ground.b);
+                        float flatness = smoothstep(0.5, 0.85, rN.y + (ground.a - 0.5) * 0.35);
+                        rock = mix(rock, dust, max(flatness * 0.85, isFloor));
+                        float scrub = smoothstep(0.60, 0.68, grain.a) * smoothstep(0.46, 0.58, ground.a);
+                        rock = mix(rock, vec3(0.085, 0.105, 0.045), scrub * flatness * smoothstep(2.5, 5.0, above) * 0.85);
+
+                        // Shore: pale gravel, then a dark wet band, then the bed.
+                        float beach = isFloor * (1.0 - smoothstep(1.0, 3.6, above + (ground.b - 0.5) * 2.5));
+                        rock = mix(rock, vec3(0.36, 0.27, 0.19) * (0.75 + 0.5 * grain.b), beach);
+                        float wet = 1.0 - smoothstep(0.1, 0.9, above + (grain.b - 0.5) * 0.5);
+                        rock *= mix(1.0, 0.45, wet);
+
+                        rock *= 1.0 - 0.45 * vRock.y;
+                        diffuseColor.rgb = rock;`)
+                    .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+                        roughnessFactor = mix(roughnessFactor, 0.45, wet);`)
+                    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+                        vec3 slope = rockSlope(rW, 0.0110, 0.043) * 0.75      // bedding ledges
+                                   + rockSlope(rW, 0.0470, 0.013) * 0.55      // vertical joints
+                                   + rockSlope(rW, 0.1700, 0.190) * 0.50;     // rubble
+                        slope *= mix(1.0, 0.5, max(isFloor, flatness));
+                        vec3 bumped = normalize(rN - (slope - rN * dot(slope, rN)));
+                        normal = normalize((viewMatrix * vec4(bumped, 0.0)).xyz);`);
+            };
+        }
+
+        // ---------------------------------------------------------------------
+        // Water
+        // ---------------------------------------------------------------------
+        // The river mirrors the actual scene: every frame the canyon is drawn once
+        // more from below the surface into reflectionTarget, and the water shader
+        // ripples that image. Cliffs, sky, sun and the jet all reflect where they
+        // should, and a shaded reach of river stays dark because it reflects shade.
+        let reflectionTarget = null;
+        const reflectionCamera = new THREE.PerspectiveCamera();
+        const reflectionMatrix = new THREE.Matrix4();
+
+        function resizeReflection() {
+            const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+            reflectionTarget.setSize(Math.max(1, size.x >> 1), Math.max(1, size.y >> 1));
+        }
+
         function createWaterMaterial() {
+            reflectionTarget = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType });
+            resizeReflection();
             waterMaterial = new THREE.ShaderMaterial({
                 transparent: true,
                 depthWrite: false,
-                side: THREE.DoubleSide,
                 uniforms: {
-                    uTime:      { value: 0 },
-                    uSunDir:    { value: new THREE.Vector3(1, 1, -1).normalize() },
-                    uSunColor:  { value: new THREE.Color(1.0, 0.86, 0.64) },
-                    uDeepColor: { value: new THREE.Color(0.03, 0.09, 0.15) },
-                    uShallowColor: { value: new THREE.Color(0.10, 0.27, 0.34) },
-                    uSkyColor:  { value: new THREE.Color(0.66, 0.78, 0.88) },
-                    uSkyTopColor: { value: new THREE.Color(0.44, 0.66, 0.84) },
-                    uFogColor:  { value: new THREE.Color(0.76, 0.84, 0.89) },
-                    uFogDensity: { value: 0.0016 },
-                    uOpacity:   { value: 0.74 }
+                    uTime:          { value: 0 },
+                    uNoise:         { value: noiseTexture },
+                    uReflection:    { value: reflectionTarget.texture },
+                    uReflectionMatrix: { value: reflectionMatrix },
+                    uDeepColor:     { value: new THREE.Color() },
+                    uShallowColor:  { value: new THREE.Color() },
+                    uFoamColor:     { value: new THREE.Color() },
+                    uFogColor:      { value: new THREE.Color() },
+                    uFogDensity:    { value: 0.0016 }
                 },
                 vertexShader: `
-                    uniform float uTime;
-                    attribute float aShore;        // 0 at the channel centre, 1 at the mesh edge
+                    uniform mat4 uReflectionMatrix;
+                    attribute float aDepth;        // water depth here; negative on dry land
+                    varying float vDepth;
                     varying vec3 vWorldPos;
-                    varying float vShore;
-
-                    // Only the long, slow swell displaces geometry; the fine chop is
-                    // done as a normal perturbation in the fragment shader so it does
-                    // not depend on how dense this mesh happens to be.
-                    float swell(vec2 p) {
-                        float h = 0.0;
-                        h += sin(p.x * 0.30 + uTime * 1.1) * 0.055;
-                        h += sin(p.y * 0.22 - uTime * 1.5) * 0.045;
-                        return h;
-                    }
-
+                    varying vec4 vReflect;
                     void main() {
-                        vec3 pos = position;
-                        // Calm at the margins so the surface never lifts off the banks.
-                        pos.y += swell(pos.xz) * (1.0 - aShore * aShore);
-                        vShore = aShore;
-                        vec4 world = modelMatrix * vec4(pos, 1.0);
+                        vec4 world = modelMatrix * vec4(position, 1.0);
                         vWorldPos = world.xyz;
+                        vDepth = aDepth;
+                        vReflect = uReflectionMatrix * world;
                         gl_Position = projectionMatrix * viewMatrix * world;
                     }
                 `,
                 fragmentShader: `
                     uniform float uTime;
-                    uniform vec3 uSunDir;
-                    uniform vec3 uSunColor;
+                    uniform sampler2D uNoise;
+                    uniform sampler2D uReflection;
                     uniform vec3 uDeepColor;
                     uniform vec3 uShallowColor;
-                    uniform vec3 uSkyColor;
-                    uniform vec3 uSkyTopColor;
+                    uniform vec3 uFoamColor;
                     uniform vec3 uFogColor;
                     uniform float uFogDensity;
-                    uniform float uOpacity;
+                    varying float vDepth;
                     varying vec3 vWorldPos;
-                    varying float vShore;
+                    varying vec4 vReflect;
 
-                    // Filmic tonemap so the water matches the ACES-graded scene.
-                    vec3 aces(vec3 x) {
-                        return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-                    }
-
-                    // Surface normal from a sum of short-crested ripples, differentiated
-                    // analytically: A*sin(dot(k,p) + w*t) has gradient A*k*cos(...).
-                    vec3 rippleNormal(vec2 p, float fade) {
-                        // Each wave is (kx, kz, angular speed, amplitude).
-                        vec2 g = vec2(0.0);
-                        vec4 w0 = vec4( 0.55,  0.12,  2.1, 0.050);
-                        vec4 w1 = vec4(-0.21,  0.74, -3.0, 0.042);
-                        vec4 w2 = vec4( 0.94,  0.61,  2.7, 0.026);
-                        vec4 w3 = vec4(-1.43,  1.05, -4.2, 0.015);
-                        vec4 w4 = vec4( 2.10, -1.70,  5.3, 0.009);
-                        g += w0.w * w0.xy * cos(dot(w0.xy, p) + w0.z * uTime);
-                        g += w1.w * w1.xy * cos(dot(w1.xy, p) + w1.z * uTime);
-                        g += w2.w * w2.xy * cos(dot(w2.xy, p) + w2.z * uTime);
-                        g += w3.w * w3.xy * cos(dot(w3.xy, p) + w3.z * uTime);
-                        g += w4.w * w4.xy * cos(dot(w4.xy, p) + w4.z * uTime);
-                        return normalize(vec3(-g.x * fade, 1.0, -g.y * fade));
+                    // One layer of ripples: noise slope, turned to its own heading so
+                    // the layers never line up into stripes, drifting downstream.
+                    vec2 ripple(vec2 p, float angle, float scale, float speed) {
+                        float c = cos(angle), s = sin(angle);
+                        mat2 turn = mat2(c, s, -s, c);
+                        vec2 uv = turn * (p + vec2(0.0, uTime * speed)) * scale;
+                        return (texture2D(uNoise, uv).rg * 2.0 - 1.0) * turn;
                     }
 
                     void main() {
-                        // Ripples drift downstream (-Z) and flatten out in the shallows.
-                        vec2 p = vWorldPos.xz + vec2(0.0, uTime * 1.6);
-                        float fade = mix(1.0, 0.35, vShore * vShore);
-                        vec3 N = rippleNormal(p, fade);
-
+                        if (vDepth < 0.0) discard;
+                        vec2 p = vWorldPos.xz;
                         vec3 toCam = cameraPosition - vWorldPos;
                         float dist = length(toCam);
-                        vec3 V = toCam / max(dist, 0.001);
-                        float ndv = max(dot(N, V), 0.0);
+                        vec3 V = toCam / dist;
 
-                        // Schlick fresnel. Kept honest (exponent 5) but scaled back so
-                        // the water keeps its own colour instead of turning into a
-                        // sheet of white sky at every grazing angle.
-                        float fres = 0.02 + 0.70 * pow(1.0 - ndv, 5.0);
+                        // Gusts and current leave some reaches glassy, others ruffled.
+                        float ruffle = texture2D(uNoise, p * 0.0021 + vec2(0.0, uTime * 0.004)).a;
+                        float strength = mix(0.35, 1.0, smoothstep(0.35, 0.65, ruffle)) * smoothstep(0.0, 1.2, vDepth);
+                        vec2 slope = ripple(p, 0.5, 0.0090, 3.0) * 0.050
+                                   + ripple(p, 2.1, 0.0310, 4.5) * 0.055
+                                   + ripple(p, 4.0, 0.0970, 6.0) * 0.050;
+                        slope *= strength;
+                        vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
 
-                        // The sky this patch actually reflects: horizon haze when the
-                        // ray skims out, zenith blue when it goes up steeply.
-                        vec3 R = reflect(-V, N);
-                        vec3 sky = mix(uSkyColor, uSkyTopColor, smoothstep(0.05, 0.55, R.y));
+                        float fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+                        fresnel = min(fresnel, 0.9);
 
-                        // Depth: the bed rises towards the banks, so the margins read
-                        // shallow and silty and the thread of the channel reads deep.
-                        float shallow = smoothstep(0.15, 0.85, vShore);
-                        vec3 body = mix(uDeepColor, uShallowColor, shallow);
-                        vec3 col = mix(body, sky, fres);
+                        // Ripples shift the mirror image; more along the view than across.
+                        vec2 ahead = normalize(-V.xz + vec2(1e-5));
+                        vec2 across = vec2(-ahead.y, ahead.x);
+                        vec2 uv = vReflect.xy / vReflect.w;
+                        uv += vec2(dot(slope, across) * 0.5, -abs(dot(slope, ahead)) * 1.1);
+                        vec3 mirror = min(texture2D(uReflection, clamp(uv, 0.002, 0.998)).rgb, vec3(6.0));
 
-                        // Moving sun glint (sharp Blinn highlight riding the ripples).
-                        vec3 L = normalize(uSunDir);
-                        vec3 H = normalize(L + V);
-                        col += uSunColor * pow(max(dot(N, H), 0.0), 90.0) * 1.1;
-                        col += uSunColor * max(dot(N, L), 0.0) * 0.06;
+                        // Silty water: the bed shows in the shallows and is lost below.
+                        float path = vDepth / max(V.y, 0.25);
+                        vec3 body = mix(uShallowColor, uDeepColor, 1.0 - exp(-vDepth * 0.55));
+                        float murk = 1.0 - exp(-path * 0.55);
 
-                        // Shallow water hides less of the bed than deep water does.
-                        float alpha = uOpacity * mix(1.0, 0.55, shallow);
-                        alpha = clamp(alpha + fres * (1.0 - alpha), 0.0, 1.0);
+                        // A thin broken line of foam where water meets land.
+                        float froth = texture2D(uNoise, p * 0.085 + vec2(0.0, uTime * 0.12)).b;
+                        float foam = (1.0 - smoothstep(0.0, 0.16, vDepth + (froth - 0.45) * 0.35)) * 0.3;
 
-                        // Match the scene's exponential-squared haze, or the river
-                        // would stay a bright hard ribbon all the way to the horizon.
-                        float fogF = 1.0 - exp(-dist * dist * uFogDensity * uFogDensity);
-                        gl_FragColor = vec4(mix(aces(col), uFogColor, clamp(fogF, 0.0, 1.0)), alpha);
+                        float under = (1.0 - fresnel) * murk;
+                        float alpha = fresnel + under;
+                        vec3 col = (mirror * fresnel + body * under) / max(alpha, 1e-3);
+                        col = mix(col, uFoamColor, foam);
+                        alpha = max(alpha, foam) * smoothstep(0.0, 0.12, vDepth);
+
+                        float fog = 1.0 - exp(-dist * dist * uFogDensity * uFogDensity);
+                        gl_FragColor = vec4(mix(col, uFogColor, fog), alpha);
+                        #include <tonemapping_fragment>
+                        #include <colorspace_fragment>
                     }
                 `
             });
+        }
+
+        // Draw the scene mirrored in the water plane (after three.js's Reflector).
+        function renderReflection() {
+            camera.updateMatrixWorld();
+            const mirrorY = (v) => { v.y = 2 * WATER_LEVEL - v.y; return v; };
+            const target = mirrorY(new THREE.Vector3(0, 0, -1).applyMatrix4(camera.matrixWorld));
+            const up = new THREE.Vector3(0, 1, 0).transformDirection(camera.matrixWorld);
+            up.y = -up.y;
+            const cam = reflectionCamera;
+            cam.position.copy(mirrorY(camera.position.clone()));
+            // Mirroring flips handedness; pointing "up" the other way restores it.
+            cam.up.copy(up);
+            cam.lookAt(target);
+            cam.near = camera.near;
+            cam.far = camera.far;
+            cam.projectionMatrix.copy(camera.projectionMatrix);
+            cam.updateMatrixWorld();
+
+            reflectionMatrix.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
+            reflectionMatrix.multiply(cam.projectionMatrix).multiply(cam.matrixWorldInverse);
+
+            // Oblique near plane at the surface, so the river bed is not reflected.
+            const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -WATER_LEVEL + 0.1)
+                .applyMatrix4(cam.matrixWorldInverse);
+            const clip = new THREE.Vector4(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
+            const e = cam.projectionMatrix.elements;
+            const q = new THREE.Vector4(
+                (Math.sign(clip.x) + e[8]) / e[0], (Math.sign(clip.y) + e[9]) / e[5], -1, (1 + e[10]) / e[14]);
+            clip.multiplyScalar(2 / clip.dot(q));
+            e[2] = clip.x; e[6] = clip.y; e[10] = clip.z + 1; e[14] = clip.w;
+
+            waterMaterial.visible = false;
+            renderer.setRenderTarget(reflectionTarget);
+            renderer.clear();
+            renderer.render(scene, cam);
+            renderer.setRenderTarget(null);
+            waterMaterial.visible = true;
         }
 
         // Push the current time-of-day palette into the water material uniforms.
@@ -2338,15 +2850,11 @@
             if (!waterMaterial) return;
             const t = getTOD();
             const u = waterMaterial.uniforms;
-            u.uDeepColor.value.setRGB(t.water.deep[0], t.water.deep[1], t.water.deep[2]);
-            u.uShallowColor.value.setRGB(t.water.shallow[0], t.water.shallow[1], t.water.shallow[2]);
-            u.uSkyColor.value.setRGB(t.water.sky[0], t.water.sky[1], t.water.sky[2]);
-            u.uSkyTopColor.value.set(t.sky.top);
-            u.uSunColor.value.setRGB(t.water.sun[0], t.water.sun[1], t.water.sun[2]);
+            u.uDeepColor.value.setRGB(...t.water.deep);
+            u.uShallowColor.value.setRGB(...t.water.shallow);
+            u.uFoamColor.value.setRGB(...t.water.foam);
             u.uFogColor.value.set(t.fog.color);
             u.uFogDensity.value = t.fog.density;
-            u.uOpacity.value = t.water.opacity;
-            u.uSunDir.value.set(t.sunDir[0], t.sunDir[1], t.sunDir[2]).normalize();
         }
 
         // Set renderer exposure for the current time of day.
@@ -2404,8 +2912,6 @@
                     uniform float uSunAngle;
                     varying vec3 vWorldPosition;
 
-                    vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0); }
-
                     void main() {
                         vec3 dir = normalize(vWorldPosition - cameraPosition);
                         float h = dir.y;
@@ -2420,9 +2926,11 @@
                         float sd = max(dot(dir, normalize(uSunDir)), 0.0);
                         float glow = pow(sd, uSunGlowPow) * uSunGlow * 3.0;
                         float disk = smoothstep(uSunAngle - 0.0006, uSunAngle, sd);
-                        col += uSunColor * (glow + disk * 2.2);
+                        col += uSunColor * (glow + disk * 8.0);
 
-                        gl_FragColor = vec4(aces(col), 1.0);
+                        gl_FragColor = vec4(col, 1.0);
+                        #include <tonemapping_fragment>
+                        #include <colorspace_fragment>
                     }
                 `,
                 side: THREE.BackSide,
@@ -2441,6 +2949,7 @@
         }
 
 
+        const SHADOW_RANGE = 340;    // half-width of the area with sun shadows
         let sunLight, sunVisual, envTarget = null, pmremGenerator = null;
 
         // Image-based ambient. A cube-convolved version of the same sky gradient the
@@ -2544,16 +3053,16 @@
             sunLight = new THREE.DirectionalLight(t.light.color, t.light.intensity);
             sunLight.position.copy(sunPosition);
             sunLight.castShadow = true;
-            sunLight.shadow.mapSize.width = 2048;
-            sunLight.shadow.mapSize.height = 2048;
-            sunLight.shadow.camera.near = 0.5;
-            sunLight.shadow.camera.far = 600;
-            sunLight.shadow.camera.left = -180;
-            sunLight.shadow.camera.right = 180;
-            sunLight.shadow.camera.top = 180;
-            sunLight.shadow.camera.bottom = -180;
-            sunLight.shadow.bias = -0.0005;
-            sunLight.userData.initialPosition = sunPosition.clone();
+            sunLight.shadow.mapSize.set(2048, 2048);
+            sunLight.shadow.camera.near = 1;
+            sunLight.shadow.camera.far = 1500;
+            sunLight.shadow.camera.left = -SHADOW_RANGE;
+            sunLight.shadow.camera.right = SHADOW_RANGE;
+            sunLight.shadow.camera.top = SHADOW_RANGE;
+            sunLight.shadow.camera.bottom = -SHADOW_RANGE;
+            sunLight.shadow.bias = -0.0006;
+            sunLight.shadow.normalBias = 0.6;
+            sunLight.userData.initialPosition = sunPosition.clone().setLength(750);
             scene.add(sunLight);
 
             // Keep water tint and camera exposure in sync with this time of day.
@@ -2564,8 +3073,19 @@
         function updateLightingPosition() {
             if (sunLight && aircraft) {
                 const offset = sunLight.userData.initialPosition;
-                sunLight.position.copy(aircraft.position).add(offset);
-                sunLight.target.position.copy(aircraft.position);
+                // Cover mostly what lies ahead, and move in whole shadow-map texels
+                // so shadow edges hold still instead of crawling as the plane flies.
+                const focus = new THREE.Vector3(
+                    flight.x - Math.sin(flight.heading) * 230, 40, flight.z - Math.cos(flight.heading) * 230);
+                const texel = 2 * SHADOW_RANGE / sunLight.shadow.mapSize.x;
+                const view = new THREE.Matrix4().lookAt(offset, new THREE.Vector3(), new THREE.Vector3(0, 1, 0));
+                const inverse = view.clone().transpose();
+                focus.applyMatrix4(inverse);
+                focus.x = Math.round(focus.x / texel) * texel;
+                focus.y = Math.round(focus.y / texel) * texel;
+                focus.applyMatrix4(view);
+                sunLight.position.copy(focus).add(offset);
+                sunLight.target.position.copy(focus);
                 sunLight.target.updateMatrixWorld();
             }
             if (sunVisual && aircraft) {
@@ -2936,245 +3456,150 @@
             scene.add(aircraftGroup);
         }
 
+        // Build a grid mesh from sample(iu, iv, out). iu also runs one row past each
+        // end so normals match across segment borders and no seams show.
+        function buildGrid(nu, nv, flip, sample) {
+            const row = nv + 1;
+            const pos = new Float32Array((nu + 3) * row * 3);
+            const rock = new Float32Array((nu + 1) * row * 3);
+            const out = { x: 0, y: 0, z: 0, a: 0, b: 0, c: 0 };
+            for (let iu = -1; iu <= nu + 1; iu++) {
+                for (let iv = 0; iv <= nv; iv++) {
+                    sample(iu, iv, out);
+                    const k = ((iu + 1) * row + iv) * 3;
+                    pos[k] = out.x; pos[k + 1] = out.y; pos[k + 2] = out.z;
+                    if (iu >= 0 && iu <= nu) {
+                        const r = (iu * row + iv) * 3;
+                        rock[r] = out.a; rock[r + 1] = out.b; rock[r + 2] = out.c;
+                    }
+                }
+            }
+            const normals = new Float32Array(rock.length);
+            const sign = flip ? -1 : 1;
+            for (let iu = 0; iu <= nu; iu++) {
+                for (let iv = 0; iv <= nv; iv++) {
+                    const u0 = (iu * row + iv) * 3, u1 = u0 + 2 * row * 3;
+                    const v0 = ((iu + 1) * row + Math.max(0, iv - 1)) * 3;
+                    const v1 = ((iu + 1) * row + Math.min(nv, iv + 1)) * 3;
+                    const ax = pos[u1] - pos[u0], ay = pos[u1 + 1] - pos[u0 + 1], az = pos[u1 + 2] - pos[u0 + 2];
+                    const bx = pos[v1] - pos[v0], by = pos[v1 + 1] - pos[v0 + 1], bz = pos[v1 + 2] - pos[v0 + 2];
+                    const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+                    const len = sign / (Math.hypot(nx, ny, nz) || 1);
+                    const k = (iu * row + iv) * 3;
+                    normals[k] = nx * len; normals[k + 1] = ny * len; normals[k + 2] = nz * len;
+                }
+            }
+            const index = [];
+            for (let iu = 0; iu < nu; iu++) {
+                for (let iv = 0; iv < nv; iv++) {
+                    const a = iu * row + iv, b = a + 1, c = a + row, d = c + 1;
+                    if (flip) index.push(a, b, c, b, d, c);
+                    else index.push(a, c, b, b, c, d);
+                }
+            }
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.BufferAttribute(pos.slice(row * 3, (nu + 2) * row * 3), 3));
+            geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+            geo.setAttribute('aRock', new THREE.BufferAttribute(rock, 3));
+            geo.setIndex(index);
+            return geo;
+        }
+
+        // Beyond the rim: how far back each extra row sits, out to a broad plateau.
+        const RIM_ROWS = [1.5, 5, 14, 40, 110, 260, 600];
+
         function createCanyonSegment(zPosition) {
             const segment = new THREE.Group();
             segment.userData.zPosition = zPosition;
 
-            const resolution = CONFIG.lodLevel;
+            const resZ = CONFIG.lodLevel * 3;
+            const resY = CONFIG.lodLevel * 4;
+            const floorRes = CONFIG.lodLevel * 4;
+            const zAt = (iu) => zPosition - iu / resZ * CONFIG.segmentLength;
 
-            // Get canyon center for this segment
-            const segmentCenterZ = zPosition - CONFIG.segmentLength / 2;
-            const canyonCenterX = getCanyonCenter(segmentCenterZ);
-            const crossSection = getCrossSectionShape(segmentCenterZ);
-            const widthMultiplier = getCanyonWidthMultiplier(segmentCenterZ);
-            const halfWidth = (CONFIG.canyonWidth / 2) * widthMultiplier;
-
-            // Create canyon geometry with varying cross-section
-            const leftWallGeo = new THREE.BufferGeometry();
-            const rightWallGeo = new THREE.BufferGeometry();
-            const floorGeo = new THREE.BufferGeometry();
-
-            const segResZ = resolution;
-            const segResY = Math.floor(resolution / 2);
-
-            // The floor is meshed finer than the walls. The river channel is only a
-            // sixth of the canyon width, so at wall resolution (10 world units per
-            // cell) it collapsed into a single vertex column: the bed was a one-cell
-            // crease and the water read as a hard polygonal ribbon. These give the
-            // channel and its banks ~2 units of lateral detail to work with.
-            const floorResX = THREE.MathUtils.clamp(resolution * 3, 24, 60);
-            const floorResZ = THREE.MathUtils.clamp(resolution * 2, 16, 40);
-
-            // Generate wall vertices
-            const leftVerts = [];
-            const rightVerts = [];
-            const floorVerts = [];
-            const floorColors = [];
-            const leftNormals = [];
-            const rightNormals = [];
-            const floorNormals = [];
-
-            // Create walls with varying angle based on cross-section
-            for (let iz = 0; iz <= segResZ; iz++) {
-                const zFrac = iz / segResZ;
-                const z = zPosition - zFrac * CONFIG.segmentLength;
-                const localCenterX = getCanyonCenter(z);
-                const localCrossSection = getCrossSectionShape(z);
-                const localWidthMult = getCanyonWidthMultiplier(z);
-                const localHalfWidth = (CONFIG.canyonWidth / 2) * localWidthMult;
-                const localRimHeight = getCanyonRimHeight(z);
-
-                for (let iy = 0; iy <= segResY; iy++) {
-                    const yFrac = iy / segResY;
-                    const y = yFrac * localRimHeight;
-
-                    // Wall positions come from the shared getWallX() helper so the
-                    // drawn mesh and the collision/autopilot model can never diverge.
-                    const walls = getWallX(z, y);
-                    leftVerts.push(walls.leftWall, y, z);
-                    rightVerts.push(walls.rightWall, y, z);
-                }
+            for (const side of [-1, 1]) {
+                const key = side < 0 ? 0 : 100;
+                let rimY = 0;
+                let rimOffset = 0;
+                const geo = buildGrid(resZ, resY + RIM_ROWS.length, side > 0, (iu, iv, out) => {
+                    const z = zAt(iu);
+                    const center = canyonColumn(z).center;
+                    if (iv === 0) {
+                        rimY = canyonColumn(z).rim + noise.fbm(z * 0.025, 11.5 + key, 3) * 16;
+                        rimOffset = getWallOffset(z, rimY, side);
+                    }
+                    out.z = z;
+                    out.c = 0;
+                    if (iv <= resY) {
+                        // Start below ground so the wall foot is always buried.
+                        out.y = -5 + (rimY + 5) * iv / resY;
+                        out.x = center + side * getWallOffset(z, out.y, side);
+                        out.a = wallInfo.strata;
+                        // Gullies and the foot of the wall see less sky.
+                        out.b = THREE.MathUtils.clamp(
+                            wallInfo.gully * 0.9 + 0.35 * (1 - smoothstep(0, 60, out.y)), 0, 1);
+                    } else {
+                        const back = RIM_ROWS[iv - resY - 1];
+                        const roll = noise.fbm(z * 0.008 + key, back * 0.01, 3) * 22;
+                        out.y = rimY + Math.min(3, back * 0.3) + roll * Math.min(1, back / 200);
+                        out.x = center + side * (rimOffset + back);
+                        out.a = out.y;
+                        out.b = 0;
+                    }
+                });
+                const wall = new THREE.Mesh(geo, rockMaterial);
+                wall.receiveShadow = true;
+                wall.castShadow = true;
+                segment.add(wall);
             }
 
-            // Create floor with varying shape
-            for (let iz = 0; iz <= floorResZ; iz++) {
-                const zFrac = iz / floorResZ;
-                const z = zPosition - zFrac * CONFIG.segmentLength;
-                const localCenterX = getCanyonCenter(z);
-                const localWidthMult = getCanyonWidthMultiplier(z);
-
-                for (let ix = 0; ix <= floorResX; ix++) {
-                    const xFrac = ix / floorResX;
-                    const localX = (xFrac - 0.5) * CONFIG.canyonWidth * localWidthMult;
-                    const x = localCenterX + localX;
-
-                    const { height, bankT, detail } = getFloorProfile(z, x);
-
-                    // Weathered, banded sedimentary rock colour that varies with
-                    // height and detail instead of a single flat brown.
-                    const band = 0.5 + 0.5 * Math.sin(height * 0.35 + x * 0.008);
-                    const shade = THREE.MathUtils.clamp(0.7 + detail * 0.05, 0.4, 1.05);
-                    let r = THREE.MathUtils.clamp((0.42 + band * 0.16) * shade, 0, 1);
-                    let g = THREE.MathUtils.clamp((0.27 + band * 0.10) * shade, 0, 1);
-                    let b = THREE.MathUtils.clamp((0.15 + band * 0.06) * shade, 0, 1);
-
-                    // A pale gravel bar along the waterline, then dark wet sediment
-                    // under the water itself, so the shoreline reads as a shoreline
-                    // rather than as a colour step at a polygon edge.
-                    const shore = THREE.MathUtils.clamp(1 - Math.abs(height - WATER_LEVEL) / 3, 0, 1) * bankT;
-                    r += (0.60 - r) * shore * 0.55;
-                    g += (0.56 - g) * shore * 0.55;
-                    b += (0.48 - b) * shore * 0.55;
-                    // Wet sediment is what makes the submerged bed read as deep; above
-                    // the waterline only a damp band of it survives, or the shore gets a
-                    // hard dark outline.
-                    const submerged = THREE.MathUtils.clamp((WATER_LEVEL + 0.6 - height) / 1.2, 0, 1);
-                    const wet = (1 - bankT) * (0.35 + 0.65 * submerged);
-                    r += (0.10 - r) * wet;
-                    g += (0.13 - g) * wet;
-                    b += (0.14 - b) * wet;
-                    floorColors.push(r, g, b);
-
-                    floorVerts.push(x, height, z);
-                }
-            }
-
-            // Create indices for walls
-            const leftIndices = [];
-            const rightIndices = [];
-            for (let iz = 0; iz < segResZ; iz++) {
-                for (let iy = 0; iy < segResY; iy++) {
-                    const a = iz * (segResY + 1) + iy;
-                    const b = a + 1;
-                    const c = a + (segResY + 1);
-                    const d = c + 1;
-
-                    leftIndices.push(a, b, c);
-                    leftIndices.push(b, d, c);
-
-                    rightIndices.push(a, c, b);
-                    rightIndices.push(b, c, d);
-                }
-            }
-
-            // Create indices for floor
-            const floorIndices = [];
-            for (let iz = 0; iz < floorResZ; iz++) {
-                for (let ix = 0; ix < floorResX; ix++) {
-                    const a = iz * (floorResX + 1) + ix;
-                    const b = a + 1;
-                    const c = a + (floorResX + 1);
-                    const d = c + 1;
-
-                    floorIndices.push(a, c, b);
-                    floorIndices.push(b, c, d);
-                }
-            }
-
-            // Set geometry attributes
-            leftWallGeo.setAttribute('position', new THREE.Float32BufferAttribute(leftVerts, 3));
-            leftWallGeo.setIndex(leftIndices);
-            leftWallGeo.computeVertexNormals();
-
-            rightWallGeo.setAttribute('position', new THREE.Float32BufferAttribute(rightVerts, 3));
-            rightWallGeo.setIndex(rightIndices);
-            rightWallGeo.computeVertexNormals();
-
-            floorGeo.setAttribute('position', new THREE.Float32BufferAttribute(floorVerts, 3));
-            floorGeo.setAttribute('color', new THREE.Float32BufferAttribute(floorColors, 3));
-            floorGeo.setIndex(floorIndices);
-            floorGeo.computeVertexNormals();
-
-            // Materials - smooth shading lets fractal geometry and lighting do the work
-            const wallMaterial = new THREE.MeshStandardMaterial({
-                color: 0x8B4513,
-                roughness: 0.9,
-                metalness: 0.1,
-                envMapIntensity: 0.85,
-                side: THREE.DoubleSide,
-                fog: true
+            // Floor and river share one grid, packed tighter around the river, so
+            // the water depth handed to the shader is exact at every vertex.
+            const depths = [];
+            const floorGeo = buildGrid(resZ, floorRes, true, (iu, iv, out) => {
+                const z = zAt(iu);
+                const center = canyonColumn(z).center;
+                const extent = floorExtent(z);
+                const river = getRiver(z);
+                const t = iv / floorRes * 2 - 1;
+                const shaped = 0.45 * t + 0.55 * t * t * t;
+                out.x = river.x + shaped * (extent + (river.x - center) * (t < 0 ? 1 : -1));
+                out.z = z;
+                out.y = getFloorHeight(z, out.x);
+                out.a = out.y;
+                out.b = 0;
+                out.c = 1;
+                if (iu >= 0 && iu <= resZ) depths.push(WATER_LEVEL - out.y);
             });
-
-            // Floor material - matte rock with vertex colours (the shiny river is now
-            // a separate animated water mesh, so the floor itself is properly rough).
-            const floorMaterial = new THREE.MeshStandardMaterial({
-                roughness: 0.95,
-                metalness: 0.05,
-                envMapIntensity: 0.85,
-                vertexColors: true,
-                fog: true
-            });
-
-            // Create meshes
-            const leftWall = new THREE.Mesh(leftWallGeo, wallMaterial);
-            leftWall.receiveShadow = true;
-            leftWall.castShadow = true;
-            segment.add(leftWall);
-
-            const rightWall = new THREE.Mesh(rightWallGeo, wallMaterial);
-            rightWall.receiveShadow = true;
-            rightWall.castShadow = true;
-            segment.add(rightWall);
-
-            const floor = new THREE.Mesh(floorGeo, floorMaterial);
+            const floor = new THREE.Mesh(floorGeo, rockMaterial);
             floor.receiveShadow = true;
             segment.add(floor);
 
-            // --- Animated water surface along the river channel ---
-            // A separate translucent mesh at WATER_LEVEL that follows the canyon
-            // center. Ripples, fresnel reflection and sun glints are done in the
-            // water shader (see createWaterMaterial); it streams/cleans up with the
-            // segment automatically because it is a child of the segment group.
-            if (waterMaterial) {
-                const waterVerts = [];
-                const waterShore = [];
-                const waterResX = floorResX;
-                const waterResZ = floorResZ;
-                for (let iz = 0; iz <= waterResZ; iz++) {
-                    const zFrac = iz / waterResZ;
-                    const z = zPosition - zFrac * CONFIG.segmentLength;
-                    const cX = getCanyonCenter(z);
-                    const wMult = getCanyonWidthMultiplier(z);
-                    // Deliberately wider than the waterline: the banks rise through
-                    // this mesh and clip it, so the visible shoreline is the ragged
-                    // terrain intersection rather than the edge of a quad strip.
-                    const wHalf = (CONFIG.canyonWidth / 2) * wMult * RIVER_SURFACE_FRAC * getRiverWidthScale(z);
-                    for (let ix = 0; ix <= waterResX; ix++) {
-                        const xf = ix / waterResX;
-                        waterVerts.push(cX + (xf - 0.5) * 2 * wHalf, WATER_LEVEL, z);
-                        // 0 mid-channel, 1 at the margins: drives the depth tint.
-                        waterShore.push(Math.abs(xf - 0.5) * 2);
-                    }
-                }
-                const waterIndices = [];
-                for (let iz = 0; iz < waterResZ; iz++) {
-                    for (let ix = 0; ix < waterResX; ix++) {
-                        const a = iz * (waterResX + 1) + ix;
-                        const b = a + 1;
-                        const c = a + (waterResX + 1);
-                        const d = c + 1;
-                        waterIndices.push(a, c, b);
-                        waterIndices.push(b, c, d);
-                    }
-                }
-                const waterGeo = new THREE.BufferGeometry();
-                waterGeo.setAttribute('position', new THREE.Float32BufferAttribute(waterVerts, 3));
-                waterGeo.setAttribute('aShore', new THREE.Float32BufferAttribute(waterShore, 1));
-                waterGeo.setIndex(waterIndices);
-                const water = new THREE.Mesh(waterGeo, waterMaterial);
-                water.renderOrder = 2;
-                segment.add(water);
-            }
+            const waterGeo = new THREE.BufferGeometry();
+            const waterPos = floorGeo.getAttribute('position').clone();
+            for (let i = 0; i < waterPos.count; i++) waterPos.setY(i, WATER_LEVEL);
+            waterGeo.setAttribute('position', waterPos);
+            waterGeo.setAttribute('aDepth', new THREE.Float32BufferAttribute(depths, 1));
+            waterGeo.setIndex(floorGeo.getIndex());
+            const water = new THREE.Mesh(waterGeo, waterMaterial);
+            water.renderOrder = 2;
+            segment.add(water);
 
             // Add rings randomly (only if frequency > 0)
             if (CONFIG.ringFrequency > 0 && Math.random() < CONFIG.ringFrequency / 10) {
-                createRing(segment, zPosition, canyonCenterX);
+                createRing(segment, zPosition, getCanyonCenter(zPosition - CONFIG.segmentLength / 2));
             }
 
             scene.add(segment);
             canyonSegments.push(segment);
 
             return segment;
+        }
+
+        // Take a segment out of the scene and free its GPU buffers.
+        function removeCanyonSegment(segment) {
+            scene.remove(segment);
+            segment.traverse((child) => { if (child.geometry) child.geometry.dispose(); });
         }
 
         function createRing(parent, zPosition, canyonCenterX) {
@@ -3192,8 +3617,8 @@
             // Random position within canyon bounds, centered on canyon path
             const z = zPosition - Math.random() * CONFIG.segmentLength;
             const localCenterX = getCanyonCenter(z);
-            const x = localCenterX + (Math.random() - 0.5) * (CONFIG.canyonWidth - 40);
-            const y = 15 + Math.random() * (CONFIG.canyonHeight - 60);
+            const x = localCenterX + (Math.random() - 0.5) * (CONFIG.canyonWidth - 60);
+            const y = 15 + Math.random() * (FLIGHT.CEILING - 35);
 
             ring.position.set(x, y, z);
 
@@ -3307,6 +3732,12 @@
                     document.getElementById('autopilot-mode').value = CONFIG.autopilotMode;
                 }
 
+                // G steps through the autopilot's aggressiveness levels.
+                if (e.key.toLowerCase() === 'g' && !e.repeat) {
+                    const levels = Object.keys(AGGRESSION);
+                    setAggression(levels[(levels.indexOf(CONFIG.aggression) + 1) % levels.length]);
+                }
+
                 if (e.key === ' ') {
                     e.preventDefault();
                     shootBullet();
@@ -3322,6 +3753,7 @@
                 camera.aspect = window.innerWidth / window.innerHeight;
                 camera.updateProjectionMatrix();
                 renderer.setSize(window.innerWidth, window.innerHeight);
+                resizeReflection();
             });
 
             // Settings controls
@@ -3332,6 +3764,10 @@
             // also rebuild the canyon).
             document.getElementById('autopilot-mode').addEventListener('change', (e) => {
                 setAutopilotMode(e.target.value);
+            });
+            document.getElementById('aggression').addEventListener('change', (e) => {
+                setAggression(e.target.value);
+                e.target.blur();    // or A/D/W/S would pick options, not fly
             });
             document.getElementById('restart-btn').addEventListener('click', restartGame);
             document.getElementById('replay-btn').addEventListener('click', replayGame);
@@ -3373,8 +3809,18 @@
         // Single place the autopilot mode changes, so the HUD and the throttle
         // can never fall out of step with it.
         function setAutopilotMode(mode) {
+            if (mode !== CONFIG.autopilotMode) replanAutopilotPath(true);
             CONFIG.autopilotMode = mode;
             autopilotThrottle = 1;   // hand back full speed on release
+            updateHUD();
+        }
+
+        // How close to the walls the autopilot flies. Takes effect at once: the line
+        // is re-planned from here and the plane eases over to it.
+        function setAggression(level) {
+            CONFIG.aggression = level;
+            document.getElementById('aggression').value = level;
+            replanAutopilotPath(false);
             updateHUD();
         }
 
@@ -3385,6 +3831,7 @@
             CONFIG.ringRotationAxis = document.getElementById('ring-rotation-axis').value;
             CONFIG.flightSpeed = parseFloat(document.getElementById('flight-speed').value);
             setAutopilotMode(document.getElementById('autopilot-mode').value);
+            setAggression(document.getElementById('aggression').value);
             CONFIG.enemiesEnabled = document.getElementById('enemies-enabled').checked;
             CONFIG.enemyDifficulty = parseInt(document.getElementById('enemy-difficulty').value);
             CONFIG.visualDebugging = document.getElementById('visual-debugging').checked;
@@ -3401,7 +3848,7 @@
 
         function regenerateCanyon() {
             // Clear existing segments
-            canyonSegments.forEach(segment => scene.remove(segment));
+            canyonSegments.forEach(removeCanyonSegment);
             canyonSegments = [];
             rings = [];
 
@@ -3421,15 +3868,6 @@
             health = 100;
             gameOver = false;
             playerZ = 0;
-            pitch = 0;
-            roll = 0;
-            yaw = 0;
-            autopilotThrottle = 1;
-
-            // Reset aircraft
-            aircraft.position.set(0, 25, 0);
-            aircraft.rotation.set(0, 0, 0);
-            aircraft.quaternion.identity();
 
             // Clear enemies and bullets
             enemies.forEach(e => scene.remove(e));
@@ -3456,10 +3894,10 @@
             // Regenerate canyon
             regenerateCanyon();
 
-            // Line the nose up with the canyon before the first frame. Spawning
-            // across the path costs the autopilot a big correction it has to make
-            // at full speed, which is exactly when it has the least room.
-            heading = Math.atan((racingLineX(60) - racingLineX(-60)) / 120);
+            // Line up with the (possibly new) canyon before the first frame.
+            resetFlight();
+            poseAircraft();
+            cameraFresh = true;
 
             // Update UI
             updateHUD();
@@ -3503,15 +3941,11 @@
             health = replayState.health;
             gameOver = false;
             playerZ = replayState.playerZ;
-            pitch = replayState.pitch;
-            roll = replayState.roll;
-            yaw = replayState.yaw;
-            heading = replayState.heading || 0;
             autopilotThrottle = 1;
-
-            // Restore aircraft position and rotation
-            aircraft.position.copy(replayState.position);
-            aircraft.quaternion.copy(replayState.quaternion);
+            Object.assign(flight, replayState.flight);
+            replanAutopilotPath(true);
+            poseAircraft();
+            cameraFresh = true;
 
             // Clear enemies and bullets
             enemies.forEach(e => scene.remove(e));
@@ -3549,91 +3983,22 @@
             const ap = document.getElementById('autopilot-state');
             if (ap) {
                 const on = CONFIG.autopilotMode !== 'off';
-                ap.textContent = on ? 'ON' : 'OFF';
+                ap.textContent = on ? getAggression().label : 'OFF';
                 ap.style.color = on ? '#88ff88' : '#ff8888';
             }
         }
 
+        // Readouts that change every frame.
+        function updateFlightReadout() {
+            document.getElementById('airspeed').textContent = Math.round(flight.v);
+            document.getElementById('clearance').textContent = Math.max(0, wingtipGap(flight)).toFixed(0);
+        }
+
         function checkCollisions() {
             const playerPos = aircraft.position;
-            const canyonCenterX = getCanyonCenter(playerPos.z);
-            const crossSection = getCrossSectionShape(playerPos.z);
-            const widthMultiplier = getCanyonWidthMultiplier(playerPos.z);
-            const rimHeight = getCanyonRimHeight(playerPos.z);
-
-            // Calculate local position relative to canyon center
-            const localX = playerPos.x - canyonCenterX;
-            const halfWidth = (CONFIG.canyonWidth / 2) * widthMultiplier;
-
-            // Calculate wingtip positions using proper quaternion transformation
-            // Left wingtip in local coordinates (positive X direction)
-            const leftLocalPos = new THREE.Vector3(PLANE_DIMS.wingspan, 0, 0);
-            leftLocalPos.applyQuaternion(aircraft.quaternion);
-            const leftWingtip = playerPos.clone().add(leftLocalPos);
-
-            // Right wingtip in local coordinates (negative X direction)
-            const rightLocalPos = new THREE.Vector3(-PLANE_DIMS.wingspan, 0, 0);
-            rightLocalPos.applyQuaternion(aircraft.quaternion);
-            const rightWingtip = playerPos.clone().add(rightLocalPos);
-
-            const leftWingtipX = leftWingtip.x;
-            const leftWingtipY = leftWingtip.y;
-            const rightWingtipX = rightWingtip.x;
-            const rightWingtipY = rightWingtip.y;
-
-            // Wall collision - check fuselage and both wingtips
-            const yFrac = playerPos.y / rimHeight;
-            const baseAngle = 0.15 + crossSection * 0.6;
-            const effectiveHalfWidth = halfWidth - (1 - yFrac) * halfWidth * (1 - baseAngle);
-
-            // Check fuselage collision (tight box)
-            if (Math.abs(localX) > effectiveHalfWidth - PLANE_DIMS.fuselageRadius) {
+            if (hasCrashed(flight)) {
                 triggerDeath();
                 return;
-            }
-
-            // Check left wingtip collision
-            const leftWingtipLocalX = leftWingtipX - canyonCenterX;
-            const leftWingtipYFrac = leftWingtipY / rimHeight;
-            const leftWingtipEffectiveWidth = halfWidth - (1 - leftWingtipYFrac) * halfWidth * (1 - baseAngle);
-            if (Math.abs(leftWingtipLocalX) > leftWingtipEffectiveWidth - 2) {
-                triggerDeath();
-                return;
-            }
-
-            // Check right wingtip collision
-            const rightWingtipLocalX = rightWingtipX - canyonCenterX;
-            const rightWingtipYFrac = rightWingtipY / rimHeight;
-            const rightWingtipEffectiveWidth = halfWidth - (1 - rightWingtipYFrac) * halfWidth * (1 - baseAngle);
-            if (Math.abs(rightWingtipLocalX) > rightWingtipEffectiveWidth - 2) {
-                triggerDeath();
-                return;
-            }
-
-            // Floor collision - account for V/U shape and raised river
-            // Use tight collision for fuselage bottom
-            const distFromCenter = Math.abs(localX) / halfWidth;
-            const uShapeFloor = Math.pow(distFromCenter, 0.5) * 8;
-            const vShapeFloor = distFromCenter * 15;
-            const baseFloorHeight = vShapeFloor * (1 - crossSection) + uShapeFloor * crossSection;
-            // River is at level 2, add tighter safety margin
-            const floorHeight = Math.max(baseFloorHeight, 2) + 3;  // Tighter: 3 instead of 5
-
-            if (playerPos.y < floorHeight) {
-                triggerDeath();
-                return;
-            }
-
-            // Check if wingtips hit floor (when rolled)
-            if (leftWingtipY < 2 || rightWingtipY < 2) {
-                triggerDeath();
-                return;
-            }
-
-            // Ceiling (canyon rim) - cap below the lowest possible rim
-            const lowestRim = CONFIG.canyonHeight - 100; // Lowest rim is base - 100
-            if (playerPos.y > lowestRim - 10) {
-                aircraft.position.y = lowestRim - 10;
             }
 
             // Ring collection
@@ -3690,120 +4055,83 @@
 
             // Save crash state for replay
             crashState = {
-                position: aircraft.position.clone(),
-                quaternion: aircraft.quaternion.clone(),
-                pitch: pitch,
-                roll: roll,
-                yaw: yaw,
+                flight: { ...flight },
                 playerZ: playerZ,
                 score: score,
-                health: health,
-                flightSpeed: CONFIG.flightSpeed
+                health: health
             };
 
             document.getElementById('final-score').textContent = score;
             document.getElementById('game-over').style.display = 'block';
         }
 
+        const flightCommand = {};
+        let cameraHeading = 0;
+        let cameraGamma = 0;
+        let cameraRoll = 0;
+        let cameraFresh = true;      // snap the camera instead of easing it
+
+        // Copy the simulated state onto the model.
+        function poseAircraft() {
+            aircraft.position.set(flight.x, flight.y, flight.z);
+            // The wing needs some angle of attack to lift, more when pulling g, so
+            // the nose rides a little above the path the plane is flying.
+            const aoa = 0.01 + 0.03 * flight.g;
+            aircraft.quaternion.setFromEuler(new THREE.Euler(flight.gamma, flight.heading, -flight.roll, 'YXZ'))
+                .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), aoa));
+            pitch = flight.gamma;
+            roll = flight.roll;
+            heading = flight.heading;
+            playerZ = flight.z;
+        }
+
         function updateAircraft(delta) {
             const pos = aircraft.position;
-            const reqV = 50 * CONFIG.flightSpeed;      // requested speed (units/sec)
-            const lowestRim = CONFIG.canyonHeight - 100;
+            const requested = 50 * CONFIG.flightSpeed;      // units/sec
+            const autopilot = CONFIG.autopilotMode !== 'off';
 
-            const autopilot = (CONFIG.autopilotMode === 'alpha' || CONFIG.autopilotMode === 'beta');
-            let targetRoll = 0, targetPitch = 0;
-
+            updateAutopilotPath(flight.z);
             if (autopilot) {
-                const v = Math.max(1, reqV * autopilotThrottle);
-
-                // --- Steering: track the racing line (see autopilotBank). ---
-                targetRoll = autopilotBank(pos.x, pos.y, pos.z, heading, v);
-
-                // --- Altitude: climb only as much as the corridor asks for. ---
-                targetPitch = THREE.MathUtils.clamp(
-                    (autopilotTargetY(pos.z) - pos.y) * 0.012, -0.25, 0.25);
-
-                // --- Throttle: hold the speed the player asked for, and give it
-                //     up only when flying the next AP.PRED_T seconds at that
-                //     speed would genuinely not fit down the canyon. Probing one
-                //     notch faster every frame means the plane climbs straight
-                //     back to full speed the moment the canyon opens up. ---
-                const faster = Math.min(1, autopilotThrottle + AP.SF_STEP);
-                let wanted;
-                if (predictedMargin(pos, heading, roll, reqV * faster) >= AP.SAFE_MARGIN) {
-                    wanted = faster;
-                } else if (predictedMargin(pos, heading, roll, v) >= AP.SAFE_MARGIN) {
-                    wanted = autopilotThrottle;
-                } else {
-                    wanted = autopilotThrottle - AP.SF_STEP;
-                }
-                wanted = THREE.MathUtils.clamp(wanted, AP.MIN_FRAC, 1);
-                const rate = (wanted < autopilotThrottle ? AP.DECEL : AP.ACCEL) * delta;
-                autopilotThrottle += THREE.MathUtils.clamp(wanted - autopilotThrottle, -rate, rate);
-
-                // Debug arrow: from the nose to the racing line just ahead.
-                betaBestAngle = Math.atan2(racingLineX(pos.z - 60) - pos.x, 60);
-                betaBestDirection = new THREE.Vector3(racingLineX(pos.z - 60) - pos.x, 0, -60);
+                updateAutopilotThrottle(flight, requested, delta);
+                const ahead = getOptimalFlightPath(flight.z - 60);
+                betaBestDirection = new THREE.Vector3(ahead.x - flight.x, ahead.y - flight.y, -60);
             } else {
                 autopilotThrottle = 1;
                 betaBestDirection = null;
             }
 
-            // --- Roll: user input always overrides the autopilot ---
-            if (keys['a']) roll = Math.max(roll - 4 * delta, -2.1);
-            else if (keys['d']) roll = Math.min(roll + 4 * delta, 2.1);
-            else if (autopilot) {
-                // Chase the commanded bank, but never faster than AP.ROLL_RATE:
-                // the rate cap is what turns a correction into a lean instead of
-                // a flick.
-                const step = (targetRoll - roll) * Math.min(1, delta * AP.ROLL_LERP);
-                roll += THREE.MathUtils.clamp(step, -AP.ROLL_RATE * delta, AP.ROLL_RATE * delta);
+            // Fixed-size small steps, so handling is the same at any frame rate.
+            const steps = Math.max(1, Math.ceil(delta * 120));
+            const cmd = flightCommand;
+            for (let i = 0; i < steps; i++) {
+                if (autopilot) {
+                    autopilotCommand(flight, cmd);
+                } else {
+                    // Hands off: wings roll level and the path settles to level flight.
+                    cmd.rollRate = -1.2 * flight.roll;
+                    cmd.lift = Math.cos(flight.gamma) - flight.gamma * 0.6 / FLIGHT.G;
+                    cmd.pull = 0;
+                    cmd.thrust = FLIGHT.THRUST;
+                }
+                // The stick always overrides the autopilot.
+                if (keys['a']) cmd.rollRate = -FLIGHT.ROLL_RATE;
+                else if (keys['d']) cmd.rollRate = FLIGHT.ROLL_RATE;
+                if (keys['w'] || keys['s']) {
+                    cmd.lift = Math.cos(flight.gamma);
+                    cmd.pull = keys['s'] ? FLIGHT.PULL : FLIGHT.PUSH;
+                }
+                cmd.speed = requested * autopilotThrottle;
+                stepFlight(flight, cmd, delta / steps);
             }
-            else roll *= Math.pow(0.2, delta);   // manual: wings level out over ~1 s
-
-            // --- Pitch: user input always overrides the autopilot ---
-            if (keys['w']) pitch = Math.max(pitch - 2 * delta, -0.8);
-            else if (keys['s']) pitch = Math.min(pitch + 2 * delta, 0.8);
-            else if (autopilot) pitch = THREE.MathUtils.lerp(pitch, targetPitch, Math.min(1, delta * 2.5));
-            else pitch *= Math.pow(0.4, delta);  // manual: settles toward level flight
-
-            // --- Bank-to-turn: banking rolls the heading around (coordinated turn) ---
-            heading += -roll * TURN_RATE * delta;
-            heading = Math.atan2(Math.sin(heading), Math.cos(heading));
-
-            // --- Visual orientation: yaw(heading) * roll * pitch ---
-            const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading);
-            const qRoll = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -roll);
-            const qPitch = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), pitch);
-            aircraft.quaternion.copy(qYaw).multiply(qRoll).multiply(qPitch);
-
-            // --- Move along heading + pitch (roll does not slew the path) ---
-            const sf = autopilot ? autopilotThrottle : 1;
-            const nose = new THREE.Vector3(
-                -Math.cos(pitch) * Math.sin(heading),
-                Math.sin(pitch),
-                -Math.cos(pitch) * Math.cos(heading)
-            );
-            pos.add(nose.multiplyScalar(reqV * sf * delta));
-
-            // Keep the plane inside the vertical envelope.
-            pos.y = Math.max(8, Math.min(lowestRim - 10, pos.y));
-
-            playerZ = pos.z;
+            poseAircraft();
 
             // Capture state for the replay system (distance-based rolling buffer).
             if (!gameOver) {
                 stateHistory.push({
-                    position: pos.clone(),
-                    quaternion: aircraft.quaternion.clone(),
-                    pitch: pitch,
-                    roll: roll,
-                    yaw: yaw,
-                    heading: heading,
+                    flight: { ...flight },
                     playerZ: playerZ,
                     score: score,
-                    health: health,
-                    flightSpeed: CONFIG.flightSpeed
+                    health: health
                 });
                 const backtrackDistance = CONFIG.replayBacktrackDistance;
                 while (stateHistory.length > 0 &&
@@ -3812,14 +4140,28 @@
                 }
             }
 
-            // --- Chase camera that trails behind the nose through turns ---
-            const back = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading));
-            camera.position.set(pos.x + back.x * 25, pos.y + 6, pos.z + back.z * 25);
-            camera.lookAt(
-                pos.x - Math.sin(heading) * 60,
-                pos.y,
-                pos.z - Math.cos(heading) * 60
-            );
+            // --- Chase camera: swings round behind the flight path with a slight
+            //     lag and leans a little into turns, so banking and pulling read. ---
+            const follow = cameraFresh ? 1 : 1 - Math.exp(-delta * 7);
+            const turn = flight.heading - cameraHeading;
+            cameraHeading += Math.atan2(Math.sin(turn), Math.cos(turn)) * follow;
+            cameraGamma += (flight.gamma * 0.7 - cameraGamma) * follow;
+            cameraRoll += (flight.roll * 0.18 - cameraRoll) * follow;
+            cameraFresh = false;
+
+            const dir = new THREE.Vector3(
+                -Math.sin(cameraHeading) * Math.cos(cameraGamma),
+                Math.sin(cameraGamma),
+                -Math.cos(cameraHeading) * Math.cos(cameraGamma));
+            const cam = camera.position.copy(pos).addScaledVector(dir, -25);
+            cam.y = Math.max(WATER_LEVEL + 3, cam.y + 6);
+            // Never let the camera swing into the rock when flying along a wall.
+            const center = canyonColumn(cam.z).center;
+            const left = center - getWallOffset(cam.z, cam.y, -1) + 3;
+            const right = center + getWallOffset(cam.z, cam.y, 1) - 3;
+            if (left < right) cam.x = THREE.MathUtils.clamp(cam.x, left, right);
+            camera.up.set(0, 1, 0).applyAxisAngle(dir, cameraRoll);
+            camera.lookAt(pos.x + dir.x * 60, pos.y + dir.y * 60, pos.z + dir.z * 60);
         }
 
         function updateCanyon() {
@@ -3835,7 +4177,7 @@
             // Remove segments behind
             canyonSegments = canyonSegments.filter(segment => {
                 if (segment.userData.zPosition > playerZ + CONFIG.segmentLength * 2) {
-                    scene.remove(segment);
+                    removeCanyonSegment(segment);
                     return false;
                 }
                 return true;
@@ -3932,6 +4274,7 @@
 
             if (!gameOver && !paused) {
                 updateAircraft(delta);
+                updateFlightReadout();
                 updateCanyon();
                 updateEnemies(delta);
                 updateBullets(delta);
@@ -3955,6 +4298,10 @@
                 waterMaterial.uniforms.uTime.value = waterTime;
             }
 
+            // The mirrored view first; the main view reuses its shadow map.
+            renderer.shadowMap.autoUpdate = true;
+            renderReflection();
+            renderer.shadowMap.autoUpdate = false;
             renderer.render(scene, camera);
         }
 

@@ -28,9 +28,54 @@
             display: block;
         }
 
+        /* Mechanical counter: a strip of digits behind each window, shaded like a drum. */
+        #counter {
+            position: absolute;
+            top: 16px;
+            left: 16px;
+            display: flex;
+            gap: 2px;
+            padding: 5px;
+            border-radius: 6px;
+            background: linear-gradient(#5b5751, #2b2926);
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+            pointer-events: none;
+        }
+
+        .wheel {
+            --digit: 28px;
+            position: relative;
+            width: 23px;
+            height: 38px;
+            overflow: hidden;
+            border-radius: 2px;
+            background: #16150f;
+            color: #f3ecd8;
+            font: 600 24px/var(--digit) 'Courier New', monospace;
+            text-align: center;
+        }
+
+        .wheel span {
+            display: block;
+            height: var(--digit);
+        }
+
+        .wheel::after {
+            content: '';
+            position: absolute;
+            inset: 0;
+            background: linear-gradient(rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0) 32%,
+                rgba(255, 255, 255, 0.10) 48%, rgba(0, 0, 0, 0) 66%, rgba(0, 0, 0, 0.85));
+        }
+
+        .wheel:last-child {
+            background: #e9e0c8;
+            color: #a3281c;
+        }
+
         #hud {
             position: absolute;
-            top: 20px;
+            top: 78px;
             left: 20px;
             color: white;
             font-size: 18px;
@@ -152,38 +197,71 @@
             margin-right: 8px;
         }
 
+        /* After a crash: words on the left, buttons on the right, wreck in between. */
         #game-over {
             position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            background: rgba(0, 0, 0, 0.85);
-            padding: 40px;
-            border-radius: 12px;
-            color: white;
-            text-align: center;
+            inset: 0;
             display: none;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 16px;
+            color: white;
+            pointer-events: none;
+        }
+
+        #game-over > div {
+            width: 190px;
+            padding: 16px;
+            border-radius: 10px;
+            background: rgba(0, 0, 0, 0.6);
+            pointer-events: auto;
         }
 
         #game-over h2 {
-            font-size: 36px;
-            margin-bottom: 20px;
-            color: #ff4444;
+            font-size: 24px;
+            margin-bottom: 10px;
+            color: #ff6655;
         }
 
         #game-over p {
-            font-size: 20px;
-            margin-bottom: 20px;
+            font-size: 15px;
+            margin-top: 6px;
         }
 
         #game-over button {
-            padding: 12px 30px;
-            font-size: 18px;
+            display: block;
+            width: 100%;
+            padding: 12px 6px;
+            font-size: 16px;
             background: #4CAF50;
             color: white;
             border: none;
             border-radius: 6px;
             cursor: pointer;
+        }
+
+        #game-over button + button {
+            margin-top: 10px;
+            background: #555;
+        }
+
+        @media (max-width: 640px) {
+            #game-over {
+                padding: 0 6px;
+            }
+
+            #game-over > div {
+                width: 104px;
+                padding: 8px;
+            }
+
+            #game-over h2 {
+                font-size: 17px;
+            }
+
+            #game-over p, #game-over button {
+                font-size: 13px;
+            }
         }
 
         #instructions {
@@ -207,8 +285,9 @@
 </head>
 <body>
     <div id="game-container">
+        <div id="counter" aria-hidden="true"></div>
+
         <div id="hud" hidden>
-            <div>Score: <span id="score">0</span></div>
             <div>Autopilot: <span id="autopilot-state" class="value-display">ON</span></div>
             <div>Speed: <span id="airspeed">0</span></div>
             <div>Wall clearance: <span id="clearance">0</span></div>
@@ -248,8 +327,13 @@
             </select>
 
             <div class="checkbox-container">
+                <input type="checkbox" id="show-counter" checked>
+                <label for="show-counter">Show Score Counter</label>
+            </div>
+
+            <div class="checkbox-container">
                 <input type="checkbox" id="show-hud">
-                <label for="show-hud">Show Score and Flight Info</label>
+                <label for="show-hud">Show Flight Info</label>
             </div>
 
             <div class="checkbox-container">
@@ -269,10 +353,15 @@
         </div>
 
         <div id="game-over">
-            <h2>CRASHED!</h2>
-            <p>Final Score: <span id="final-score">0</span></p>
-            <button id="replay-btn">Replay (Debug)</button>
-            <button id="restart-btn">Restart</button>
+            <div>
+                <h2>CRASHED!</h2>
+                <p>Final Score: <strong id="final-score">0</strong></p>
+                <p>Yellow: collision shape. Red: where it touched.</p>
+            </div>
+            <div>
+                <button id="restart-btn">Restart</button>
+                <button id="replay-btn">Replay (Debug)</button>
+            </div>
         </div>
 
         <button id="tilt-btn" type="button" hidden>Steer by tilting</button>
@@ -1717,13 +1806,15 @@
             autopilotMode: 'beta',  // 'off', 'alpha', or 'beta'
             aggression: 'balanced', // key into AGGRESSION: how close to the walls it flies
             visualDebugging: false,
-            showHud: false,         // score and flight info, top left
+            showHud: false,         // flight info, top left
             replayBacktrackDistance: 5,  // Distance (in units) to backtrack for replay
             rerollCanyonOnRestart: true
         };
 
         // Game State
+        let score = 0;
         let gameOver = false;
+        let crashPoint = -1;    // which of HULL touched
         let paused = false;
 
         // Replay system - rolling buffer of recent states (only within backtrack distance)
@@ -1971,8 +2062,8 @@
 
         // Single source of truth for the canyon walls: horizontal distance from the
         // canyon centre to the rock at (z, y). side is -1 (left) or +1 (right).
-        // The mesh, the crash test and the autopilot ALL call this, so what you see
-        // is what you hit -- including every buttress, gully and ledge.
+        // The mesh and the autopilot both call this. The crash test uses
+        // getDrawnWallOffset, the same surface as the mesh's flat facets show it.
         const wallInfo = { strata: 0, gully: 0 };
         function getWallOffset(z, y, side) {
             const col = canyonColumn(z);
@@ -1999,6 +2090,30 @@
             wallInfo.strata = strata;
             wallInfo.gully = gully;
             return Math.max(offset, 9);
+        }
+
+        // Top edge of the wall mesh.
+        function getWallTop(z, side) {
+            return canyonColumn(z).rim + noise.fbm(z * 0.025, 11.5 + (side < 0 ? 0 : 100), 3) * 16;
+        }
+
+        // World x of the wall as it is drawn. The mesh samples getWallOffset every
+        // few units, so bumps finer than that are never on screen and must not
+        // count as rock. Same grid as createCanyonSegment.
+        function getDrawnWallX(z, y, side) {
+            const dz = CONFIG.segmentLength / (CONFIG.lodLevel * 3);
+            const rowX = (row) => {
+                const rz = -row * dz;
+                const dy = (getWallTop(rz, side) + 5) / (CONFIG.lodLevel * 4);
+                const v = (y + 5) / dy;
+                const iv = Math.floor(v);
+                const a = getWallOffset(rz, -5 + iv * dy, side);
+                const b = getWallOffset(rz, -5 + (iv + 1) * dy, side);
+                return canyonColumn(rz).center + side * (a + (b - a) * (v - iv));
+            };
+            const row = Math.floor(-z / dz);
+            const near = rowX(row);
+            return near + (rowX(row + 1) - near) * (-z / dz - row);
         }
 
         // World-space distance from a point to the nearer wall (negative = in rock).
@@ -2436,14 +2551,50 @@
             }
         }
 
-        // Has the plane hit anything? Same rock and ground that are drawn.
-        function hasCrashed(s) {
-            if (wingtipGap(s) < 0.3) return true;
-            if (wallGap(s.x, s.y, s.z) < PLANE_DIMS.fuselageRadius + 0.5) return true;
-            const ground = Math.max(WATER_LEVEL, getFloorHeight(s.z, s.x));
-            if (s.y < ground + 1.5) return true;
-            const dip = PLANE_DIMS.wingspan * Math.abs(Math.sin(s.roll));
-            return s.y - dip < ground + 0.3;
+        // The collision shape: points on the jet's own outline (x right, y up, nose
+        // at -z), drawn in 10% so a graze that only just touches is let go.
+        const HULL = [
+            [0, 0, -6.4],                                           // 0  nose
+            [-0.9, 0.1, -3.1], [-2.3, 0.1, -0.7], [-3.95, 0.05, 0.7],   // 1-3  left leading edge
+            [-3.95, 0.05, 1.3], [-2.5, 0.2, 3.8], [-1.5, 0.2, 4.1],     // 4-6  left tip, tailplane
+            [1.5, 0.2, 4.1], [2.5, 0.2, 3.8], [3.95, 0.05, 1.3],        // 7-9  right, back to front
+            [3.95, 0.05, 0.7], [2.3, 0.1, -0.7], [0.9, 0.1, -3.1],      // 10-12
+            [-1.6, 1.7, 1.9], [1.6, 1.7, 1.9],                      // 13-14  fin tops
+            [0, 0.8, -3.9], [0, -0.4, -2.2]                         // 15-16  canopy, belly
+        ].map((p) => new THREE.Vector3(...p).multiplyScalar(0.9));
+        const HULL_LINES = [
+            0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 0,
+            6, 13, 13, 2, 7, 14, 14, 11, 0, 15, 15, 13, 15, 14, 0, 16, 16, 6, 16, 7
+        ];
+
+        const hullQuat = new THREE.Quaternion();
+        const hullPoint = new THREE.Vector3();
+        // Index of the first HULL point inside the rock, ground or water; -1 if none.
+        function findContact(s) {
+            aircraftAttitude(s, hullQuat);
+            for (let i = 0; i < HULL.length; i++) {
+                const p = hullPoint.copy(HULL[i]).applyQuaternion(hullQuat);
+                p.x += s.x; p.y += s.y; p.z += s.z;
+                if (p.y < Math.max(WATER_LEVEL, getFloorHeight(p.z, p.x))) return i;
+                const side = p.x < canyonColumn(p.z).center ? -1 : 1;
+                if ((getDrawnWallX(p.z, p.y, side) - p.x) * side < 0) return i;
+            }
+            return -1;
+        }
+
+        // The plane moves a few units per step. Back it up to the moment of touch,
+        // so the frozen picture shows the contact and not a jet deep in the cliff.
+        function backUpToContact(before, after) {
+            const mid = {};
+            let lo = 0;
+            let hi = 1;
+            for (let i = 0; i < 7; i++) {
+                const t = (lo + hi) / 2;
+                for (const k in after) mid[k] = before[k] + (after[k] - before[k]) * t;
+                if (findContact(mid) < 0) lo = t; else hi = t;
+            }
+            for (const k in after) after[k] = before[k] + (after[k] - before[k]) * hi;
+            return findContact(after);
         }
 
         // Initialize the game
@@ -2465,6 +2616,8 @@
             renderer.toneMapping = THREE.ACESFilmicToneMapping;
             renderer.toneMappingExposure = 1.0;
             document.getElementById('game-container').appendChild(renderer.domElement);
+
+            createCounter();
 
             // Create game elements
             noiseTexture = createNoiseTexture();
@@ -3262,39 +3415,26 @@
             scene.add(debugSteeringArrow);
         }
 
-        function updateCollisionBoxDebug() {
-            if (!aircraft) return;
-
-            // Remove old debug meshes
-            if (debugCollisionBox) {
-                scene.remove(debugCollisionBox);
+        // The shape findContact tests, drawn over everything: after a crash, and
+        // all the time with visual debugging on.
+        function updateCollisionShape() {
+            const show = gameOver || CONFIG.visualDebugging;
+            if (!debugCollisionBox) {
+                if (!show) return;
+                const geometry = new THREE.BufferGeometry().setFromPoints(HULL).setIndex(HULL_LINES);
+                debugCollisionBox = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+                    color: 0xffff00, depthTest: false, transparent: true, fog: false, toneMapped: false }));
+                const touch = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 8), new THREE.MeshBasicMaterial({
+                    color: 0xff2200, depthTest: false, transparent: true, fog: false, toneMapped: false }));
+                debugCollisionBox.renderOrder = 10;
+                touch.renderOrder = 11;
+                debugCollisionBox.add(touch);
+                aircraft.add(debugCollisionBox);    // moves and turns with the jet
             }
-
-            // Don't create new collision box if debugging is disabled
-            if (!CONFIG.visualDebugging) return;
-
-            debugCollisionBox = new THREE.Group();
-
-            // Create tight bounding box using PLANE_DIMS
-            const boxGeometry = new THREE.BoxGeometry(
-                PLANE_DIMS.wingspan * 2,  // Full wingspan
-                PLANE_DIMS.height,         // Height
-                PLANE_DIMS.length          // Length
-            );
-            const boxMaterial = new THREE.MeshBasicMaterial({
-                color: 0xFFFF00,  // Yellow
-                wireframe: true,
-                transparent: true,
-                opacity: 0.5
-            });
-            const box = new THREE.Mesh(boxGeometry, boxMaterial);
-
-            // Position and orient with the plane
-            box.position.copy(aircraft.position);
-            box.quaternion.copy(aircraft.quaternion);
-            debugCollisionBox.add(box);
-
-            scene.add(debugCollisionBox);
+            debugCollisionBox.visible = show;
+            const touch = debugCollisionBox.children[0];
+            touch.visible = gameOver && crashPoint >= 0;
+            if (touch.visible) touch.position.copy(HULL[crashPoint]);
         }
 
         function updateDebugLines() {
@@ -3582,7 +3722,7 @@
                     const z = zAt(iu);
                     const center = canyonColumn(z).center;
                     if (iv === 0) {
-                        rimY = canyonColumn(z).rim + noise.fbm(z * 0.025, 11.5 + key, 3) * 16;
+                        rimY = getWallTop(z, side);
                         rimOffset = getWallOffset(z, rimY, side);
                     }
                     out.z = z;
@@ -3719,6 +3859,10 @@
                 panel.hidden = !panel.hidden;
                 e.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
                 e.currentTarget.blur();     // or Space would press it again, not shoot
+            });
+            document.getElementById('show-counter').addEventListener('change', (e) => {
+                document.getElementById('counter').hidden = !e.target.checked;
+                e.target.blur();
             });
             document.getElementById('show-hud').addEventListener('change', (e) => {
                 CONFIG.showHud = e.target.checked;
@@ -3963,6 +4107,7 @@
 
         function restartGame() {
             // Reset state
+            score = 0;
             gameOver = false;
             playerZ = 0;
 
@@ -3995,7 +4140,9 @@
 
             // Update UI
             updateHUD();
+            updateCounter();
             document.getElementById('game-over').style.display = 'none';
+            crashPoint = -1;
         }
 
         function replayGame() {
@@ -4031,6 +4178,7 @@
             console.log(`Replaying from ${backtrackDistance} units before crash`);
 
             // Restore state
+            score = replayState.score;
             gameOver = false;
             playerZ = replayState.playerZ;
             autopilotThrottle = 1;
@@ -4062,7 +4210,9 @@
 
             // Update UI
             updateHUD();
+            updateCounter();
             document.getElementById('game-over').style.display = 'none';
+            crashPoint = -1;
         }
 
         function updateHUD() {
@@ -4074,21 +4224,46 @@
             }
         }
 
-        // The score is how far down the canyon you have flown.
-        function getScore() {
-            return Math.max(0, Math.round(-playerZ));
+        // Points per second are SCORE_RATE / altitude above the river: half the
+        // height, twice the rate.
+        const SCORE_RATE = 250;
+        function updateScore(delta) {
+            score += delta * SCORE_RATE / Math.max(2, flight.y - WATER_LEVEL);
+        }
+
+        const wheels = [];
+        function createCounter() {
+            const counter = document.getElementById('counter');
+            for (let i = 0; i < 5; i++) {
+                const wheel = document.createElement('div');
+                const strip = document.createElement('div');
+                wheel.className = 'wheel';
+                // One digit spare at each end, so a neighbour always peeks in.
+                for (const digit of '9012345678901') {
+                    strip.appendChild(document.createElement('span')).textContent = digit;
+                }
+                wheel.appendChild(strip);
+                counter.appendChild(wheel);
+                wheels.unshift(strip);      // units first
+            }
+            updateCounter();
+        }
+
+        // The units wheel turns smoothly. Each other wheel is dragged round by its
+        // neighbour, only while that one rolls from 9 to 0.
+        function updateCounter() {
+            let turn = score % 10;
+            wheels.forEach((strip, i) => {
+                if (i > 0) turn = Math.floor(score / 10 ** i) % 10 + Math.max(0, turn - 9);
+                strip.style.transform = `translateY(${5 - 28 * (turn + 1)}px)`;
+            });
         }
 
         // Readouts that change every frame.
         function updateFlightReadout() {
             if (!CONFIG.showHud) return;
-            document.getElementById('score').textContent = getScore();
             document.getElementById('airspeed').textContent = Math.round(flight.v);
             document.getElementById('clearance').textContent = Math.max(0, wingtipGap(flight)).toFixed(0);
-        }
-
-        function checkCollisions() {
-            if (hasCrashed(flight)) triggerDeath();
         }
 
         function triggerDeath() {
@@ -4100,24 +4275,33 @@
                 playerZ: playerZ
             };
 
-            document.getElementById('final-score').textContent = getScore();
-            document.getElementById('game-over').style.display = 'block';
+            document.getElementById('final-score').textContent = Math.floor(score);
+            document.getElementById('game-over').style.display = 'flex';
         }
 
         const flightCommand = {};
+        const lastStep = {};
         let cameraHeading = 0;
         let cameraGamma = 0;
         let cameraRoll = 0;
         let cameraFresh = true;      // snap the camera instead of easing it
 
+        // Which way the model points in a given flight state.
+        const attitudeEuler = new THREE.Euler();
+        const attitudeAoa = new THREE.Quaternion();
+        const X_AXIS = new THREE.Vector3(1, 0, 0);
+        function aircraftAttitude(s, out) {
+            // The wing needs some angle of attack to lift, more when pulling g, so
+            // the nose rides a little above the path the plane is flying.
+            const aoa = 0.01 + 0.03 * s.g;
+            return out.setFromEuler(attitudeEuler.set(s.gamma, s.heading, -s.roll, 'YXZ'))
+                .multiply(attitudeAoa.setFromAxisAngle(X_AXIS, aoa));
+        }
+
         // Copy the simulated state onto the model.
         function poseAircraft() {
             aircraft.position.set(flight.x, flight.y, flight.z);
-            // The wing needs some angle of attack to lift, more when pulling g, so
-            // the nose rides a little above the path the plane is flying.
-            const aoa = 0.01 + 0.03 * flight.g;
-            aircraft.quaternion.setFromEuler(new THREE.Euler(flight.gamma, flight.heading, -flight.roll, 'YXZ'))
-                .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), aoa));
+            aircraftAttitude(flight, aircraft.quaternion);
             pitch = flight.gamma;
             roll = flight.roll;
             heading = flight.heading;
@@ -4166,7 +4350,13 @@
                     cmd.pull = keys['s'] ? FLIGHT.PULL : FLIGHT.PUSH;
                 }
                 cmd.speed = requested * autopilotThrottle;
+                Object.assign(lastStep, flight);
                 stepFlight(flight, cmd, delta / steps);
+                crashPoint = findContact(flight);
+                if (crashPoint >= 0) {
+                    crashPoint = backUpToContact(lastStep, flight);
+                    break;
+                }
             }
             poseAircraft();
 
@@ -4174,7 +4364,8 @@
             if (!gameOver) {
                 stateHistory.push({
                     flight: { ...flight },
-                    playerZ: playerZ
+                    playerZ: playerZ,
+                    score: score
                 });
                 const backtrackDistance = CONFIG.replayBacktrackDistance;
                 while (stateHistory.length > 0 &&
@@ -4264,8 +4455,10 @@
                 updateDebugLines();
                 updateDebugCircles();
                 updateDebugSteeringArrow();
-                updateCollisionBoxDebug();
-                checkCollisions();
+                updateScore(delta);
+                updateCounter();
+                if (crashPoint >= 0) triggerDeath();
+                updateCollisionShape();
             }
 
             // Update skybox position to follow player
@@ -4274,8 +4467,9 @@
                 skybox.position.copy(aircraft.position);
             }
 
-            // Advance the animated water surface (keeps shimmering even when paused).
-            if (waterMaterial) {
+            // Advance the animated water surface (keeps shimmering when paused, but a
+            // crash is a still picture).
+            if (waterMaterial && !gameOver) {
                 waterTime += delta;
                 waterMaterial.uniforms.uTime.value = waterTime;
             }

@@ -1881,8 +1881,8 @@
         // ---------------------------------------------------------------------
         // The canyon is cut through flat-lying beds: hard ones (sandstone,
         // limestone) stand up as cliffs, soft ones (shale) wear back into slopes
-        // and ledges. The same table shapes the wall and colours it, so a cliff
-        // band is always the colour of the rock it is made of.
+        // and ledges. The same table shapes the wall and gives the colours, which
+        // are then softened and bent so they only loosely follow the ledges.
         // [thickness, hard?, colour]
         const STRATA = [
             [15, 0, 0x8d5a42], [27, 1, 0xa3573b], [8, 0, 0x77432f],
@@ -2595,24 +2595,41 @@
             return tex;
         }
 
-        // Colour of the rock column by height, straight from the STRATA table.
+        // Colour of the rock column by height. The STRATA colours are pulled toward
+        // their average and blurred across the boundaries, so one bed shades into
+        // the next instead of stopping at a line.
         function createStrataTexture() {
             const W = 512;
             const data = new Uint8Array(W * 4);
-            const color = new THREE.Color();
-            const next = new THREE.Color();
+            const beds = [];
+            const mean = new THREE.Color(0, 0, 0);     // of the beds the walls mostly show
+            let shown = 0;
+            let top = 0;
+            for (const [thickness, , hex] of STRATA) {
+                const color = new THREE.Color(hex);
+                beds.push({ from: top, to: top += thickness, color });
+                if (top <= 240) { mean.add(color.clone().multiplyScalar(thickness)); shown += thickness; }
+            }
+            mean.multiplyScalar(1 / shown);
+            const BLUR = 10;        // height over which neighbouring beds mix
+            const CONTRAST = 0.8;   // 0 = one flat colour, 1 = the full STRATA colours
+            const step = (t) => 1 / (1 + Math.exp(-t / (BLUR * 0.5)));
+            const out = new THREE.Color();
             for (let i = 0; i < W; i++) {
                 const y = (i + 0.5) / W * STRATA_MAX;
-                let top = 0;
-                let k = 0;
-                while (k < STRATA.length - 1 && y > top + STRATA[k][0]) top += STRATA[k++][0];
-                color.setHex(STRATA[k][2]);
-                // Thin beds within each layer.
-                const v = 1 + 0.10 * Math.sin(y * 1.9 + k * 2.1) + 0.07 * Math.sin(y * 0.83 + k);
-                next.copy(color).multiplyScalar(v).convertLinearToSRGB();
-                data[i * 4] = Math.min(255, next.r * 255);
-                data[i * 4 + 1] = Math.min(255, next.g * 255);
-                data[i * 4 + 2] = Math.min(255, next.b * 255);
+                out.setRGB(0, 0, 0);
+                let total = 0;
+                for (const { from, to, color } of beds) {
+                    const w = step(y - from) - step(y - to);
+                    total += w;
+                    out.r += color.r * w;
+                    out.g += color.g * w;
+                    out.b += color.b * w;
+                }
+                out.multiplyScalar(1 / total).lerp(mean, 1 - CONTRAST).convertLinearToSRGB();
+                data[i * 4] = Math.min(255, out.r * 255);
+                data[i * 4 + 1] = Math.min(255, out.g * 255);
+                data[i * 4 + 2] = Math.min(255, out.b * 255);
                 data[i * 4 + 3] = 255;
             }
             const tex = new THREE.DataTexture(data, W, 1, THREE.RGBAFormat);
@@ -2675,15 +2692,25 @@
                         float above = vRockPos.y - ${WATER_LEVEL.toFixed(1)};
 
                         vec4 broad = texture2D(uNoise, vec2(along * 0.0037, vRockPos.y * 0.0061));
-                        vec4 bed = texture2D(uNoise, vec2(along * 0.0023, vRock.x * 0.037));
                         vec4 streak = texture2D(uNoise, vec2(along * 0.021, vRockPos.y * 0.0013));
                         vec4 ground = texture2D(uNoise, vRockPos.xz * 0.013);
                         vec4 grain = texture2D(uNoise, vRockPos.xz * 0.11);
 
-                        // Bedded rock, its layer boundaries slightly uneven.
-                        float column = vRock.x + (broad.b - 0.5) * 5.0;
-                        vec3 rock = texture2D(uStrata, vec2(column / ${STRATA_MAX.toFixed(1)}, 0.5)).rgb;
-                        rock *= 0.72 + 0.56 * bed.b;
+                        // Bedded rock. Two copies of the column, each bent by its own slow
+                        // noise, fade in and out of each other along the canyon: beds rise,
+                        // sink, pinch out and merge instead of running parallel.
+                        vec4 warpA = texture2D(uNoise, vec2(along * 0.0011, vRockPos.y * 0.0019));
+                        vec4 warpB = texture2D(uNoise, vec2(along * 0.0017 + 0.37, vRockPos.y * 0.0027 + 0.61));
+                        float wobble = (broad.b - 0.5) * 9.0;
+                        float columnA = vRock.x + (warpA.b - 0.5) * 80.0 + wobble;
+                        float columnB = vRock.x + (warpB.a - 0.5) * 110.0 - wobble;
+                        float blend = smoothstep(0.35, 0.65, warpB.b);
+                        vec3 rock = mix(
+                            texture2D(uStrata, vec2(columnA / ${STRATA_MAX.toFixed(1)}, 0.5)).rgb,
+                            texture2D(uStrata, vec2(columnB / ${STRATA_MAX.toFixed(1)}, 0.5)).rgb, blend);
+                        // Faint finer bedding that follows the same bends.
+                        vec4 bed = texture2D(uNoise, vec2(along * 0.0041, mix(columnA, columnB, blend) * 0.021));
+                        rock *= 0.86 + 0.28 * bed.b;
                         rock *= 0.82 + 0.36 * broad.a;
 
                         // Desert varnish: dark mineral stains running down the cliffs.
@@ -2709,7 +2736,7 @@
                     .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
                         roughnessFactor = mix(roughnessFactor, 0.45, wet);`)
                     .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-                        vec3 slope = rockSlope(rW, 0.0110, 0.043) * 0.75      // bedding ledges
+                        vec3 slope = rockSlope(rW, 0.0110, 0.030) * 0.55      // bedding ledges
                                    + rockSlope(rW, 0.0470, 0.013) * 0.55      // vertical joints
                                    + rockSlope(rW, 0.1700, 0.190) * 0.50;     // rubble
                         slope *= mix(1.0, 0.5, max(isFloor, flatness));

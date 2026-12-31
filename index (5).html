@@ -20,6 +20,7 @@
         #game-container {
             width: 100vw;
             height: 100vh;
+            height: 100dvh;
             position: relative;
         }
 
@@ -37,21 +38,73 @@
             pointer-events: none;
         }
 
+        [hidden] {
+            display: none !important;
+        }
+
+        #settings-toggle {
+            position: absolute;
+            top: 16px;
+            right: 16px;
+            width: 44px;
+            height: 44px;
+            border: none;
+            border-radius: 8px;
+            background: rgba(0, 0, 0, 0.45);
+            color: white;
+            font-size: 22px;
+            line-height: 1;
+            cursor: pointer;
+        }
+
+        #settings-toggle:hover, #settings-toggle[aria-expanded="true"] {
+            background: rgba(0, 0, 0, 0.7);
+        }
+
+        #tilt-btn {
+            position: absolute;
+            bottom: calc(24px + env(safe-area-inset-bottom));
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 14px 26px;
+            border: none;
+            border-radius: 26px;
+            background: #4CAF50;
+            color: white;
+            font-size: 17px;
+            white-space: nowrap;
+            touch-action: manipulation;
+        }
+
+        #tilt-btn.on {
+            padding: 10px 18px;
+            background: rgba(0, 0, 0, 0.45);
+            font-size: 14px;
+        }
+
+        /* The keyboard hints mean nothing on a phone. */
+        @media (pointer: coarse) {
+            #instructions {
+                display: none;
+            }
+        }
+
         #hud div {
             margin-bottom: 8px;
         }
 
         #controls-panel {
             position: absolute;
-            top: 20px;
-            right: 20px;
+            top: 68px;
+            right: 16px;
             background: rgba(0, 0, 0, 0.7);
             padding: 15px;
             border-radius: 8px;
             color: white;
             font-size: 14px;
             max-width: 280px;
-            max-height: 90vh;
+            max-height: calc(100vh - 84px);
+            max-height: calc(100dvh - 84px);
             overflow-y: auto;
         }
 
@@ -154,16 +207,16 @@
 </head>
 <body>
     <div id="game-container">
-        <div id="hud">
+        <div id="hud" hidden>
             <div>Score: <span id="score">0</span></div>
-            <div>Rings: <span id="rings-collected">0</span></div>
-            <div>Health: <span id="health">100</span></div>
             <div>Autopilot: <span id="autopilot-state" class="value-display">ON</span></div>
             <div>Speed: <span id="airspeed">0</span></div>
             <div>Wall clearance: <span id="clearance">0</span></div>
         </div>
 
-        <div id="controls-panel">
+        <button id="settings-toggle" type="button" aria-label="Settings" title="Settings" aria-controls="controls-panel" aria-expanded="false">&#9881;&#xFE0E;</button>
+
+        <div id="controls-panel" hidden>
             <h3>Settings</h3>
 
             <label>Time of Day:</label>
@@ -175,19 +228,6 @@
 
             <label>Canyon Detail (LOD): <span id="lod-value" class="value-display">12</span></label>
             <input type="range" id="canyon-lod" min="2" max="20" value="12">
-
-            <label>Ring Frequency: <span id="ring-freq-value" class="value-display">0</span></label>
-            <input type="range" id="ring-frequency" min="0" max="10" value="0">
-
-            <label>Ring Rotation Axis:</label>
-            <select id="ring-rotation-axis">
-                <option value="x">X-axis</option>
-                <option value="y">Y-axis</option>
-                <option value="z" selected>Z-axis (default)</option>
-                <option value="xy">X+Y axes</option>
-                <option value="xz">X+Z axes</option>
-                <option value="yz">Y+Z axes</option>
-            </select>
 
             <label>Flight Speed: <span id="speed-value" class="value-display">5</span>x</label>
             <input type="range" id="flight-speed" min="0.5" max="10" step="0.1" value="5">
@@ -208,12 +248,9 @@
             </select>
 
             <div class="checkbox-container">
-                <input type="checkbox" id="enemies-enabled">
-                <label for="enemies-enabled">Enable Enemy Planes</label>
+                <input type="checkbox" id="show-hud">
+                <label for="show-hud">Show Score and Flight Info</label>
             </div>
-
-            <label>Enemy Difficulty: <span id="enemy-diff-value" class="value-display">5</span></label>
-            <input type="range" id="enemy-difficulty" min="1" max="10" value="5">
 
             <div class="checkbox-container">
                 <input type="checkbox" id="visual-debugging">
@@ -237,6 +274,8 @@
             <button id="replay-btn">Replay (Debug)</button>
             <button id="restart-btn">Restart</button>
         </div>
+
+        <button id="tilt-btn" type="button" hidden>Steer by tilting</button>
 
         <div id="instructions">
             <strong>Controls:</strong> W/S - Pitch | A/D - Roll | Space - Shoot | T - Autopilot | G - Aggressiveness | P - Pause
@@ -1673,23 +1712,17 @@
             segmentLength: 100,
             visibleSegments: 25,
             lodLevel: 12,
-            ringFrequency: 0,
-            ringRotationAxis: 'z',  // Z-axis is correct
             flightSpeed: 5,
-            enemiesEnabled: false,
-            enemyDifficulty: 5,
             timeOfDay: 'morning',
             autopilotMode: 'beta',  // 'off', 'alpha', or 'beta'
             aggression: 'balanced', // key into AGGRESSION: how close to the walls it flies
             visualDebugging: false,
+            showHud: false,         // score and flight info, top left
             replayBacktrackDistance: 5,  // Distance (in units) to backtrack for replay
             rerollCanyonOnRestart: true
         };
 
         // Game State
-        let score = 0;
-        let ringsCollected = 0;
-        let health = 100;
         let gameOver = false;
         let paused = false;
 
@@ -1702,10 +1735,7 @@
         let scene, camera, renderer;
         let aircraft, aircraftGroup;
         let canyonSegments = [];
-        let rings = [];
-        let enemies = [];
         let bullets = [];
-        let enemyBullets = [];
         let autopilotPathLine = null;
         let canyonCenterLine = null;
         let bestPathLine = null;
@@ -3585,11 +3615,6 @@
             water.renderOrder = 2;
             segment.add(water);
 
-            // Add rings randomly (only if frequency > 0)
-            if (CONFIG.ringFrequency > 0 && Math.random() < CONFIG.ringFrequency / 10) {
-                createRing(segment, zPosition, getCanyonCenter(zPosition - CONFIG.segmentLength / 2));
-            }
-
             scene.add(segment);
             canyonSegments.push(segment);
 
@@ -3602,59 +3627,6 @@
             segment.traverse((child) => { if (child.geometry) child.geometry.dispose(); });
         }
 
-        function createRing(parent, zPosition, canyonCenterX) {
-            const ringGeo = new THREE.TorusGeometry(12, 0.4, 8, 24);  // Thinner tube: 0.4 instead of 1.0
-            const ringMat = new THREE.MeshPhongMaterial({
-                color: 0xFFFFFF,  // White
-                transparent: true,
-                opacity: 0.6,
-                emissive: 0xCCCCCC,
-                emissiveIntensity: 0.2
-            });
-
-            const ring = new THREE.Mesh(ringGeo, ringMat);
-
-            // Random position within canyon bounds, centered on canyon path
-            const z = zPosition - Math.random() * CONFIG.segmentLength;
-            const localCenterX = getCanyonCenter(z);
-            const x = localCenterX + (Math.random() - 0.5) * (CONFIG.canyonWidth - 60);
-            const y = 15 + Math.random() * (FLIGHT.CEILING - 35);
-
-            ring.position.set(x, y, z);
-
-            // Apply rotation based on config setting
-            // (by default torus hole points up along Y axis)
-            switch (CONFIG.ringRotationAxis) {
-                case 'x':
-                    ring.rotation.x = Math.PI / 2;
-                    break;
-                case 'y':
-                    ring.rotation.y = Math.PI / 2;
-                    break;
-                case 'z':
-                    ring.rotation.z = Math.PI / 2;
-                    break;
-                case 'xy':
-                    ring.rotation.x = Math.PI / 2;
-                    ring.rotation.y = Math.PI / 2;
-                    break;
-                case 'xz':
-                    ring.rotation.x = Math.PI / 2;
-                    ring.rotation.z = Math.PI / 2;
-                    break;
-                case 'yz':
-                    ring.rotation.y = Math.PI / 2;
-                    ring.rotation.z = Math.PI / 2;
-                    break;
-            }
-
-            ring.userData.isRing = true;
-            ring.userData.collected = false;
-
-            parent.add(ring);
-            rings.push(ring);
-        }
-
         function createInitialCanyon() {
             for (let i = 0; i < CONFIG.visibleSegments; i++) {
                 const z = -i * CONFIG.segmentLength;
@@ -3663,57 +3635,16 @@
             }
         }
 
-        function spawnEnemy() {
-            if (!CONFIG.enemiesEnabled) return;
-
-            const enemyGroup = new THREE.Group();
-
-            // Simple enemy plane
-            const bodyGeo = new THREE.ConeGeometry(1, 4, 6);
-            const bodyMat = new THREE.MeshPhongMaterial({ color: 0xff0000 });
-            const body = new THREE.Mesh(bodyGeo, bodyMat);
-            body.rotation.x = Math.PI / 2;
-            enemyGroup.add(body);
-
-            const wingGeo = new THREE.BoxGeometry(6, 0.1, 1.2);
-            const wingMat = new THREE.MeshPhongMaterial({ color: 0xaa0000 });
-            const wings = new THREE.Mesh(wingGeo, wingMat);
-            enemyGroup.add(wings);
-
-            // Position enemy ahead of player, following canyon path
-            const z = playerZ - 300 - Math.random() * 200;
-            const canyonCenterX = getCanyonCenter(z);
-            const x = canyonCenterX + (Math.random() - 0.5) * (CONFIG.canyonWidth - 30);
-            const y = 15 + Math.random() * 50;
-
-            enemyGroup.position.set(x, y, z);
-            enemyGroup.userData.health = 30;
-            enemyGroup.userData.lastShot = 0;
-
-            scene.add(enemyGroup);
-            enemies.push(enemyGroup);
-        }
-
-        function createBullet(position, direction, isEnemy = false) {
+        function createBullet(position, direction) {
             const bulletGeo = new THREE.SphereGeometry(0.3, 4, 4);
-            const bulletMat = new THREE.MeshBasicMaterial({
-                color: isEnemy ? 0xff0000 : 0x00ff00
-            });
+            const bulletMat = new THREE.MeshBasicMaterial({ color: 0x00ff00 });
             const bullet = new THREE.Mesh(bulletGeo, bulletMat);
 
             bullet.position.copy(position);
-            bullet.userData.direction = direction.clone();
-            bullet.userData.speed = isEnemy ? 300 : 450; // 3x faster
-            bullet.userData.velocity = direction.clone().multiplyScalar(bullet.userData.speed);
-            bullet.userData.isEnemy = isEnemy;
+            bullet.userData.velocity = direction.clone().multiplyScalar(450);
 
             scene.add(bullet);
-
-            if (isEnemy) {
-                enemyBullets.push(bullet);
-            } else {
-                bullets.push(bullet);
-            }
+            bullets.push(bullet);
         }
 
         function setupEventListeners() {
@@ -3729,7 +3660,6 @@
                 // dropped mid-flight without reaching for the settings panel.
                 if (e.key.toLowerCase() === 't') {
                     setAutopilotMode(CONFIG.autopilotMode === 'off' ? 'beta' : 'off');
-                    document.getElementById('autopilot-mode').value = CONFIG.autopilotMode;
                 }
 
                 // G steps through the autopilot's aggressiveness levels.
@@ -3757,6 +3687,19 @@
             });
 
             // Settings controls
+            document.getElementById('settings-toggle').addEventListener('click', (e) => {
+                const panel = document.getElementById('controls-panel');
+                panel.hidden = !panel.hidden;
+                e.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
+                e.currentTarget.blur();     // or Space would press it again, not shoot
+            });
+            document.getElementById('show-hud').addEventListener('change', (e) => {
+                CONFIG.showHud = e.target.checked;
+                document.getElementById('hud').hidden = !CONFIG.showHud;
+                updateFlightReadout();
+                e.target.blur();
+            });
+            setupTilt();
             document.getElementById('apply-settings').addEventListener('click', applySettings);
 
             // Autopilot is a flight control, not a world setting: it takes
@@ -3777,16 +3720,8 @@
                 document.getElementById('lod-value').textContent = e.target.value;
             });
 
-            document.getElementById('ring-frequency').addEventListener('input', (e) => {
-                document.getElementById('ring-freq-value').textContent = e.target.value;
-            });
-
             document.getElementById('flight-speed').addEventListener('input', (e) => {
                 document.getElementById('speed-value').textContent = e.target.value;
-            });
-
-            document.getElementById('enemy-difficulty').addEventListener('input', (e) => {
-                document.getElementById('enemy-diff-value').textContent = e.target.value;
             });
 
             document.getElementById('replay-backtrack').addEventListener('input', (e) => {
@@ -3811,8 +3746,151 @@
         function setAutopilotMode(mode) {
             if (mode !== CONFIG.autopilotMode) replanAutopilotPath(true);
             CONFIG.autopilotMode = mode;
+            document.getElementById('autopilot-mode').value = mode;
+            if (mode !== 'off') stopTilt();
             autopilotThrottle = 1;   // hand back full speed on release
             updateHUD();
+        }
+
+        // ---------------------------------------------------------------------
+        // Tilt steering (phones)
+        // ---------------------------------------------------------------------
+        // The plane copies the phone: tip it left or right to bank, raise its top
+        // edge to climb. Level flight is however the phone was held at the start,
+        // so it works upright, reclined or nearly flat. Off until the button.
+        const TILT = {
+            BANK_AT:   35,      // degrees of phone tilt for full bank / full climb
+            CLIMB_AT:  25,
+            DEAD:      1.5,     // degrees ignored around level
+            MAX_BANK:  1.15     // rad
+        };
+        const tilt = { on: false, seen: false, neutral: null, bank: 0, climb: 0,
+                       modeBefore: 'beta', timer: 0, fullscreen: false, wakeLock: null };
+
+        // -1..1 from an angle in degrees, gentle near the middle.
+        function tiltStick(deg, full) {
+            const t = THREE.MathUtils.clamp((Math.abs(deg) - TILT.DEAD) / (full - TILT.DEAD), 0, 1);
+            return Math.sign(deg) * (0.6 * t + 0.4 * t * t);
+        }
+
+        function onTilt(e) {
+            if (e.beta === null || e.gamma === null) return;
+            const rad = Math.PI / 180;
+            const b = e.beta * rad, g = e.gamma * rad;
+            // Which way is up, in the phone's own axes. Working from this rather than
+            // from beta and gamma avoids their jumps when the phone is upright.
+            const ux = -Math.cos(b) * Math.sin(g), uy = Math.sin(b), uz = Math.cos(b) * Math.cos(g);
+            // ...and in the axes of the picture, which turns with the screen.
+            const angle = (screen.orientation ? screen.orientation.angle : window.orientation || 0) * rad;
+            const sx = ux * Math.cos(angle) - uy * Math.sin(angle);
+            const sy = ux * Math.sin(angle) + uy * Math.cos(angle);
+
+            const side = Math.asin(THREE.MathUtils.clamp(-sx, -1, 1)) / rad;
+            const recline = Math.atan2(uz, sy) / rad;       // 0 upright, 90 flat on a table
+            if (tilt.neutral === null) tilt.neutral = recline;
+            const raised = ((tilt.neutral - recline + 540) % 360) - 180;
+
+            tilt.seen = true;
+            tilt.bank = tiltStick(side, TILT.BANK_AT) * TILT.MAX_BANK;
+            tilt.climb = tiltStick(raised, TILT.CLIMB_AT) * FLIGHT.MAX_CLIMB;
+        }
+
+        // Take however the phone is held now as level flight.
+        function recenterTilt() {
+            tilt.neutral = null;
+            tilt.bank = tilt.climb = 0;
+        }
+
+        function showTiltState(label) {
+            const btn = document.getElementById('tilt-btn');
+            btn.textContent = label || (tilt.on ? 'Stop steering' : 'Steer by tilting');
+            btn.classList.toggle('on', tilt.on);
+        }
+
+        // Nobody touches the screen while tilting, so keep the phone from dozing off.
+        async function holdScreenAwake() {
+            try {
+                const lock = await navigator.wakeLock.request('screen');
+                if (tilt.on) tilt.wakeLock = lock; else lock.release();
+            } catch (err) { /* unsupported or refused */ }
+        }
+
+        async function startTilt() {
+            // iPhones ask the person first, and only from a tap.
+            if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+                let answer = 'denied';
+                try { answer = await DeviceOrientationEvent.requestPermission(); } catch (err) { /* refused */ }
+                if (answer !== 'granted') {
+                    showTiltState('Motion access is blocked');
+                    return;
+                }
+            }
+            tilt.modeBefore = CONFIG.autopilotMode;
+            setAutopilotMode('off');
+            tilt.on = true;
+            tilt.seen = false;
+            recenterTilt();
+            window.addEventListener('deviceorientation', onTilt);
+            showTiltState();
+            clearTimeout(tilt.timer);
+            tilt.timer = setTimeout(() => {
+                if (tilt.on && !tilt.seen) {
+                    setAutopilotMode(tilt.modeBefore);
+                    stopTilt();
+                    showTiltState('No motion sensor found');
+                }
+            }, 2000);
+            holdScreenAwake();
+
+            // Stop the picture flipping round in a steep bank. Browsers only allow
+            // that in fullscreen; where they don't, it just re-centers on a flip.
+            try {
+                if (!document.fullscreenElement) {
+                    await document.documentElement.requestFullscreen();
+                    tilt.fullscreen = true;
+                }
+                if (tilt.on) await screen.orientation.lock(screen.orientation.type);
+                else leaveTiltFullscreen();
+            } catch (err) { /* unsupported */ }
+        }
+
+        function leaveTiltFullscreen() {
+            if (tilt.fullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+            tilt.fullscreen = false;
+        }
+
+        function stopTilt() {
+            if (!tilt.on) return;
+            tilt.on = false;
+            clearTimeout(tilt.timer);
+            window.removeEventListener('deviceorientation', onTilt);
+            if (tilt.wakeLock) tilt.wakeLock.release();
+            tilt.wakeLock = null;
+            leaveTiltFullscreen();
+            showTiltState();
+        }
+
+        function setupTilt() {
+            const phone = window.matchMedia('(pointer: coarse)').matches;
+            if (!phone || !('DeviceOrientationEvent' in window)) return;
+            const btn = document.getElementById('tilt-btn');
+            btn.hidden = false;
+            btn.addEventListener('click', () => {
+                if (!tilt.on) {
+                    startTilt();
+                } else {
+                    setAutopilotMode(tilt.modeBefore);
+                    stopTilt();
+                }
+            });
+            if (screen.orientation) screen.orientation.addEventListener('change', recenterTilt);
+            else window.addEventListener('orientationchange', recenterTilt);
+            document.addEventListener('visibilitychange', () => {
+                if (tilt.on && !document.hidden) {
+                    recenterTilt();
+                    holdScreenAwake();
+                }
+            });
         }
 
         // How close to the walls the autopilot flies. Takes effect at once: the line
@@ -3827,13 +3905,9 @@
         function applySettings() {
             CONFIG.timeOfDay = document.getElementById('time-of-day').value;
             CONFIG.lodLevel = parseInt(document.getElementById('canyon-lod').value);
-            CONFIG.ringFrequency = parseInt(document.getElementById('ring-frequency').value);
-            CONFIG.ringRotationAxis = document.getElementById('ring-rotation-axis').value;
             CONFIG.flightSpeed = parseFloat(document.getElementById('flight-speed').value);
             setAutopilotMode(document.getElementById('autopilot-mode').value);
             setAggression(document.getElementById('aggression').value);
-            CONFIG.enemiesEnabled = document.getElementById('enemies-enabled').checked;
-            CONFIG.enemyDifficulty = parseInt(document.getElementById('enemy-difficulty').value);
             CONFIG.visualDebugging = document.getElementById('visual-debugging').checked;
             CONFIG.replayBacktrackDistance = parseInt(document.getElementById('replay-backtrack').value);
             CONFIG.rerollCanyonOnRestart = document.getElementById('reroll-canyon').checked;
@@ -3842,7 +3916,7 @@
             updateSkybox();
             setupLighting();
 
-            // Regenerate canyon with new LOD and ring settings
+            // Regenerate canyon with new LOD setting
             regenerateCanyon();
         }
 
@@ -3850,7 +3924,6 @@
             // Clear existing segments
             canyonSegments.forEach(removeCanyonSegment);
             canyonSegments = [];
-            rings = [];
 
             // Recreate
             const currentZ = Math.floor(playerZ / CONFIG.segmentLength) * CONFIG.segmentLength;
@@ -3863,19 +3936,12 @@
 
         function restartGame() {
             // Reset state
-            score = 0;
-            ringsCollected = 0;
-            health = 100;
             gameOver = false;
             playerZ = 0;
 
-            // Clear enemies and bullets
-            enemies.forEach(e => scene.remove(e));
+            // Clear bullets
             bullets.forEach(b => scene.remove(b));
-            enemyBullets.forEach(b => scene.remove(b));
-            enemies = [];
             bullets = [];
-            enemyBullets = [];
 
             // Clear state history
             stateHistory.length = 0;
@@ -3898,6 +3964,7 @@
             resetFlight();
             poseAircraft();
             cameraFresh = true;
+            recenterTilt();
 
             // Update UI
             updateHUD();
@@ -3937,8 +4004,6 @@
             console.log(`Replaying from ${backtrackDistance} units before crash`);
 
             // Restore state
-            score = replayState.score;
-            health = replayState.health;
             gameOver = false;
             playerZ = replayState.playerZ;
             autopilotThrottle = 1;
@@ -3946,14 +4011,11 @@
             replanAutopilotPath(true);
             poseAircraft();
             cameraFresh = true;
+            recenterTilt();
 
-            // Clear enemies and bullets
-            enemies.forEach(e => scene.remove(e));
+            // Clear bullets
             bullets.forEach(b => scene.remove(b));
-            enemyBullets.forEach(b => scene.remove(b));
-            enemies = [];
             bullets = [];
-            enemyBullets = [];
 
             // Keep the state history up to the replay point
             const replayIndex = stateHistory.indexOf(replayState);
@@ -3977,9 +4039,6 @@
         }
 
         function updateHUD() {
-            document.getElementById('score').textContent = score;
-            document.getElementById('rings-collected').textContent = ringsCollected;
-            document.getElementById('health').textContent = Math.max(0, health);
             const ap = document.getElementById('autopilot-state');
             if (ap) {
                 const on = CONFIG.autopilotMode !== 'off';
@@ -3988,66 +4047,21 @@
             }
         }
 
+        // The score is how far down the canyon you have flown.
+        function getScore() {
+            return Math.max(0, Math.round(-playerZ));
+        }
+
         // Readouts that change every frame.
         function updateFlightReadout() {
+            if (!CONFIG.showHud) return;
+            document.getElementById('score').textContent = getScore();
             document.getElementById('airspeed').textContent = Math.round(flight.v);
             document.getElementById('clearance').textContent = Math.max(0, wingtipGap(flight)).toFixed(0);
         }
 
         function checkCollisions() {
-            const playerPos = aircraft.position;
-            if (hasCrashed(flight)) {
-                triggerDeath();
-                return;
-            }
-
-            // Ring collection
-            rings.forEach((ring, index) => {
-                if (!ring.userData.collected) {
-                    const worldPos = new THREE.Vector3();
-                    ring.getWorldPosition(worldPos);
-
-                    if (playerPos.distanceTo(worldPos) < 14) {  // Increased for larger rings
-                        ring.userData.collected = true;
-                        ring.visible = false;
-                        score += 100;
-                        ringsCollected++;
-                        updateHUD();
-                    }
-                }
-            });
-
-            // Enemy bullets hitting player
-            enemyBullets.forEach((bullet, index) => {
-                if (playerPos.distanceTo(bullet.position) < 2) {
-                    health -= 10;
-                    scene.remove(bullet);
-                    enemyBullets.splice(index, 1);
-                    updateHUD();
-
-                    if (health <= 0) {
-                        triggerDeath();
-                    }
-                }
-            });
-
-            // Player bullets hitting enemies
-            bullets.forEach((bullet, bIndex) => {
-                enemies.forEach((enemy, eIndex) => {
-                    if (bullet.position.distanceTo(enemy.position) < 3) {
-                        enemy.userData.health -= 20;
-                        scene.remove(bullet);
-                        bullets.splice(bIndex, 1);
-
-                        if (enemy.userData.health <= 0) {
-                            scene.remove(enemy);
-                            enemies.splice(eIndex, 1);
-                            score += 200;
-                            updateHUD();
-                        }
-                    }
-                });
-            });
+            if (hasCrashed(flight)) triggerDeath();
         }
 
         function triggerDeath() {
@@ -4056,12 +4070,10 @@
             // Save crash state for replay
             crashState = {
                 flight: { ...flight },
-                playerZ: playerZ,
-                score: score,
-                health: health
+                playerZ: playerZ
             };
 
-            document.getElementById('final-score').textContent = score;
+            document.getElementById('final-score').textContent = getScore();
             document.getElementById('game-over').style.display = 'block';
         }
 
@@ -4106,6 +4118,12 @@
             for (let i = 0; i < steps; i++) {
                 if (autopilot) {
                     autopilotCommand(flight, cmd);
+                } else if (tilt.on) {
+                    cmd.rollRate = undefined;
+                    cmd.bank = tilt.bank;
+                    cmd.lift = Math.cos(flight.gamma) + (tilt.climb - flight.gamma) * 3 / FLIGHT.G;
+                    cmd.pull = 0;
+                    cmd.thrust = FLIGHT.THRUST;
                 } else {
                     // Hands off: wings roll level and the path settles to level flight.
                     cmd.rollRate = -1.2 * flight.roll;
@@ -4129,9 +4147,7 @@
             if (!gameOver) {
                 stateHistory.push({
                     flight: { ...flight },
-                    playerZ: playerZ,
-                    score: score,
-                    health: health
+                    playerZ: playerZ
                 });
                 const backtrackDistance = CONFIG.replayBacktrackDistance;
                 while (stateHistory.length > 0 &&
@@ -4182,54 +4198,11 @@
                 }
                 return true;
             });
-
-            // Clean up old rings
-            rings = rings.filter(ring => {
-                const worldPos = new THREE.Vector3();
-                ring.getWorldPosition(worldPos);
-                return worldPos.z < playerZ + 100;
-            });
-        }
-
-        function updateEnemies(delta) {
-            if (!CONFIG.enemiesEnabled) return;
-
-            // Spawn new enemies
-            if (Math.random() < 0.005 * CONFIG.enemyDifficulty && enemies.length < 5) {
-                spawnEnemy();
-            }
-
-            const now = Date.now();
-
-            enemies.forEach((enemy, index) => {
-                // Move enemy towards player
-                const toPlayer = aircraft.position.clone().sub(enemy.position);
-                toPlayer.normalize();
-
-                // Enemy movement
-                enemy.position.add(toPlayer.multiplyScalar(20 * delta));
-                enemy.lookAt(aircraft.position);
-
-                // Enemy shooting
-                const shootInterval = 2000 - CONFIG.enemyDifficulty * 150;
-                if (now - enemy.userData.lastShot > shootInterval) {
-                    const direction = aircraft.position.clone().sub(enemy.position).normalize();
-                    createBullet(enemy.position.clone(), direction, true);
-                    enemy.userData.lastShot = now;
-                }
-
-                // Remove if too far behind
-                if (enemy.position.z > playerZ + 100) {
-                    scene.remove(enemy);
-                    enemies.splice(index, 1);
-                }
-            });
         }
 
         function updateBullets(delta) {
             const gravity = 30; // Bullet drop
 
-            // Player bullets
             bullets.forEach((bullet, index) => {
                 // Apply velocity
                 bullet.position.add(
@@ -4243,23 +4216,6 @@
                 if (bullet.position.distanceTo(aircraft.position) > 500) {
                     scene.remove(bullet);
                     bullets.splice(index, 1);
-                }
-            });
-
-            // Enemy bullets
-            enemyBullets.forEach((bullet, index) => {
-                // Apply velocity
-                bullet.position.add(
-                    bullet.userData.velocity.clone().multiplyScalar(delta)
-                );
-
-                // Apply gravity (bullet drop)
-                bullet.userData.velocity.y -= gravity * delta;
-
-                // Remove if too far
-                if (bullet.position.distanceTo(aircraft.position) > 300) {
-                    scene.remove(bullet);
-                    enemyBullets.splice(index, 1);
                 }
             });
         }
@@ -4276,7 +4232,6 @@
                 updateAircraft(delta);
                 updateFlightReadout();
                 updateCanyon();
-                updateEnemies(delta);
                 updateBullets(delta);
                 updateLightingPosition();
                 updateDebugLines();

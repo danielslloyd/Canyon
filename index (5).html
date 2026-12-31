@@ -356,7 +356,7 @@
             <div>
                 <h2>CRASHED!</h2>
                 <p>Final Score: <strong id="final-score">0</strong></p>
-                <p>Yellow: collision shape. Red: where it touched.</p>
+                <p>Yellow: collision shape, true size. Red: where it touched.</p>
             </div>
             <div>
                 <button id="restart-btn">Restart</button>
@@ -2063,7 +2063,7 @@
         // Single source of truth for the canyon walls: horizontal distance from the
         // canyon centre to the rock at (z, y). side is -1 (left) or +1 (right).
         // The mesh and the autopilot both call this. The crash test uses
-        // getDrawnWallOffset, the same surface as the mesh's flat facets show it.
+        // the mesh itself (drawnSurface), whose flat facets smooth over the finest bumps.
         const wallInfo = { strata: 0, gully: 0 };
         function getWallOffset(z, y, side) {
             const col = canyonColumn(z);
@@ -2097,23 +2097,87 @@
             return canyonColumn(z).rim + noise.fbm(z * 0.025, 11.5 + (side < 0 ? 0 : 100), 3) * 16;
         }
 
-        // World x of the wall as it is drawn. The mesh samples getWallOffset every
-        // few units, so bumps finer than that are never on screen and must not
-        // count as rock. Same grid as createCanyonSegment.
-        function getDrawnWallX(z, y, side) {
-            const dz = CONFIG.segmentLength / (CONFIG.lodLevel * 3);
-            const rowX = (row) => {
-                const rz = -row * dz;
-                const dy = (getWallTop(rz, side) + 5) / (CONFIG.lodLevel * 4);
-                const v = (y + 5) / dy;
-                const iv = Math.floor(v);
-                const a = getWallOffset(rz, -5 + iv * dy, side);
-                const b = getWallOffset(rz, -5 + (iv + 1) * dy, side);
-                return canyonColumn(rz).center + side * (a + (b - a) * (v - iv));
-            };
-            const row = Math.floor(-z / dz);
-            const near = rowX(row);
-            return near + (rowX(row + 1) - near) * (-z / dz - row);
+        // Read a wall or floor mesh exactly as it is drawn. Cut its facets at this z
+        // and follow the cut, a chain of straight pieces, to where coordinate `from`
+        // (0 = x, 1 = y) equals `at`; returns the other coordinate there, or null
+        // past either end. rows = vertices per z row, last = where to stop along it.
+        function drawnSurface(mesh, rows, last, zInRows, from, at) {
+            const pos = mesh.geometry.getAttribute('position').array;
+            const iu = Math.floor(zInRows);
+            const f = zInRows - iu;
+            const to = 1 - from;
+            // Each cell is two triangles, split from its next vertex on this row to
+            // its first on the next row, so the cut bends there as well.
+            const near = iu * rows * 3;
+            const far = near + rows * 3;
+            let a = pos[near + from] * (1 - f) + pos[far + from] * f;
+            let b = pos[near + to] * (1 - f) + pos[far + to] * f;
+            if (at < a) return null;
+            for (let half = 1; half <= last * 2; half++) {
+                const n = near + ((half + 1) >> 1) * 3;
+                const m = far + (half >> 1) * 3;
+                const a2 = pos[n + from] * (1 - f) + pos[m + from] * f;
+                const b2 = pos[n + to] * (1 - f) + pos[m + to] * f;
+                if (at <= a2) return a2 > a ? b + (b2 - b) * (at - a) / (a2 - a) : b2;
+                a = a2;
+                b = b2;
+            }
+            return null;
+        }
+
+        // Quick rejection for findContact: false when every drawn facet within r of the
+        // point (as a box) is clear of it, so mid-canyon flight costs almost nothing.
+        function nearDrawnRock(x, y, z, r) {
+            if (y - r < WATER_LEVEL) return true;
+            for (const segment of canyonSegments) {
+                const { walls, floor, resZ, resY, floorRes, zPosition } = segment.userData;
+                const first = Math.max(0, Math.floor((zPosition - z - r) / CONFIG.segmentLength * resZ));
+                const last = Math.min(resZ, Math.ceil((zPosition - z + r) / CONFIG.segmentLength * resZ));
+                // Does any facet edge along these rows reach past `limit` while its
+                // span on the other axis, widened by its neighbours, meets the box?
+                const reaches = (mesh, rows, count, along, at, across, sign, limit) => {
+                    const pos = mesh.geometry.getAttribute('position').array;
+                    for (let iv = 0; iv < count; iv++) {
+                        let lo = Infinity;
+                        let hi = -Infinity;
+                        let most = -Infinity;
+                        for (let iu = first; iu <= last; iu++) {
+                            for (let k = (iu * rows + iv) * 3, n = 0; n < 2; n++, k += 3) {
+                                lo = Math.min(lo, pos[k + along]);
+                                hi = Math.max(hi, pos[k + along]);
+                                most = Math.max(most, pos[k + across] * sign);
+                            }
+                        }
+                        if (lo <= at + r && hi >= at - r && most >= limit * sign) return true;
+                    }
+                    return false;
+                };
+                if (first > last) continue;
+                const wallRows = resY + RIM_ROWS.length + 1;
+                if (reaches(walls[0], wallRows, resY, 1, y, 0, 1, x - r) ||
+                    reaches(walls[1], wallRows, resY, 1, y, 0, -1, x + r) ||
+                    reaches(floor, floorRes + 1, floorRes, 0, x, 1, 1, y - r)) return true;
+            }
+            return false;
+        }
+
+        // Is this point inside the rock, ground or water on screen?
+        let lastSegment = null;
+        function insideDrawnRock(x, y, z) {
+            if (y < WATER_LEVEL) return true;
+            const top = -Math.floor(-z / CONFIG.segmentLength) * CONFIG.segmentLength;
+            if (!lastSegment || !lastSegment.parent || lastSegment.userData.zPosition !== top) {
+                lastSegment = canyonSegments.find((g) => g.userData.zPosition === top);
+                if (!lastSegment) return false;
+            }
+            const { walls, floor, resZ, resY, floorRes } = lastSegment.userData;
+            const row = Math.min((top - z) / CONFIG.segmentLength * resZ, resZ - 1e-6);
+            const left = drawnSurface(walls[0], resY + RIM_ROWS.length + 1, resY, row, 1, y);
+            if (left !== null && x < left) return true;
+            const right = drawnSurface(walls[1], resY + RIM_ROWS.length + 1, resY, row, 1, y);
+            if (right !== null && x > right) return true;
+            const ground = drawnSurface(floor, floorRes + 1, floorRes, row, 0, x);
+            return ground !== null && y < ground;
         }
 
         // World-space distance from a point to the nearer wall (negative = in rock).
@@ -2551,33 +2615,52 @@
             }
         }
 
-        // The collision shape: points on the jet's own outline (x right, y up, nose
-        // at -z), drawn in 10% so a graze that only just touches is let go.
-        const HULL = [
-            [0, 0, -6.4],                                           // 0  nose
-            [-0.9, 0.1, -3.1], [-2.3, 0.1, -0.7], [-3.95, 0.05, 0.7],   // 1-3  left leading edge
-            [-3.95, 0.05, 1.3], [-2.5, 0.2, 3.8], [-1.5, 0.2, 4.1],     // 4-6  left tip, tailplane
-            [1.5, 0.2, 4.1], [2.5, 0.2, 3.8], [3.95, 0.05, 1.3],        // 7-9  right, back to front
-            [3.95, 0.05, 0.7], [2.3, 0.1, -0.7], [0.9, 0.1, -3.1],      // 10-12
-            [-1.6, 1.7, 1.9], [1.6, 1.7, 1.9],                      // 13-14  fin tops
-            [0, 0.8, -3.9], [0, -0.4, -2.2]                         // 15-16  canopy, belly
-        ].map((p) => new THREE.Vector3(...p).multiplyScalar(0.9));
-        const HULL_LINES = [
-            0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 0,
-            6, 13, 13, 2, 7, 14, 14, 11, 0, 15, 15, 13, 15, 14, 0, 16, 16, 6, 16, 7
-        ];
+        // The collision shape is the jet itself: points spread over every face of the
+        // model at true size, no more than HULL_STEP apart. Filled by createHull.
+        const HULL_STEP = 0.5;
+        const HULL = [];
+        let hullRadius = 0;
+        let hullEdges = null;       // the model's edges, to draw it with
+
+        function createHull(model) {
+            const seen = new Set();
+            const edges = [];
+            const [a, b, c, p] = [0, 1, 2, 3].map(() => new THREE.Vector3());
+            model.traverse((child) => {
+                if (!child.isMesh) return;
+                const pos = child.geometry.getAttribute('position');
+                const index = child.geometry.getIndex();
+                const count = index ? index.count : pos.count;
+                const corner = (v, i) => v.fromBufferAttribute(pos, index ? index.getX(i) : i).applyMatrix4(child.matrixWorld);
+                for (let i = 0; i < count; i += 3) {
+                    corner(a, i); corner(b, i + 1); corner(c, i + 2);
+                    const longest = Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a));
+                    const n = Math.max(1, Math.ceil(longest / HULL_STEP));
+                    for (let u = 0; u <= n; u++) for (let v = 0; v <= n - u; v++) {
+                        p.set(0, 0, 0).addScaledVector(a, (n - u - v) / n).addScaledVector(b, u / n).addScaledVector(c, v / n);
+                        const key = `${Math.round(p.x * 50)},${Math.round(p.y * 50)},${Math.round(p.z * 50)}`;
+                        if (seen.has(key)) continue;
+                        seen.add(key);
+                        HULL.push(p.clone());
+                        hullRadius = Math.max(hullRadius, p.length());
+                    }
+                }
+                const line = new THREE.EdgesGeometry(child.geometry, 30).applyMatrix4(child.matrixWorld);
+                edges.push(...line.getAttribute('position').array);
+            });
+            hullEdges = new THREE.BufferGeometry();
+            hullEdges.setAttribute('position', new THREE.Float32BufferAttribute(edges, 3));
+        }
 
         const hullQuat = new THREE.Quaternion();
         const hullPoint = new THREE.Vector3();
         // Index of the first HULL point inside the rock, ground or water; -1 if none.
         function findContact(s) {
+            if (!nearDrawnRock(s.x, s.y, s.z, hullRadius)) return -1;
             aircraftAttitude(s, hullQuat);
             for (let i = 0; i < HULL.length; i++) {
                 const p = hullPoint.copy(HULL[i]).applyQuaternion(hullQuat);
-                p.x += s.x; p.y += s.y; p.z += s.z;
-                if (p.y < Math.max(WATER_LEVEL, getFloorHeight(p.z, p.x))) return i;
-                const side = p.x < canyonColumn(p.z).center ? -1 : 1;
-                if ((getDrawnWallX(p.z, p.y, side) - p.x) * side < 0) return i;
+                if (insideDrawnRock(p.x + s.x, p.y + s.y, p.z + s.z)) return i;
             }
             return -1;
         }
@@ -3421,10 +3504,9 @@
             const show = gameOver || CONFIG.visualDebugging;
             if (!debugCollisionBox) {
                 if (!show) return;
-                const geometry = new THREE.BufferGeometry().setFromPoints(HULL).setIndex(HULL_LINES);
-                debugCollisionBox = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+                debugCollisionBox = new THREE.LineSegments(hullEdges, new THREE.LineBasicMaterial({
                     color: 0xffff00, depthTest: false, transparent: true, fog: false, toneMapped: false }));
-                const touch = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 8), new THREE.MeshBasicMaterial({
+                const touch = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), new THREE.MeshBasicMaterial({
                     color: 0xff2200, depthTest: false, transparent: true, fog: false, toneMapped: false }));
                 debugCollisionBox.renderOrder = 10;
                 touch.renderOrder = 11;
@@ -3612,8 +3694,10 @@
             model.rotation.y = -Math.PI / 2;
             aircraftGroup.add(model);
 
-            // Derive a tight collision box from the actual model vertices.
             aircraftGroup.updateMatrixWorld(true);
+            createHull(model);
+
+            // Overall size, for the autopilot's clearances.
             let minX = Infinity, maxX = -Infinity;
             let minY = Infinity, maxY = -Infinity;
             let minZ = Infinity, maxZ = -Infinity;
@@ -3712,6 +3796,7 @@
             const resZ = CONFIG.lodLevel * 3;
             const resY = CONFIG.lodLevel * 4;
             const floorRes = CONFIG.lodLevel * 4;
+            Object.assign(segment.userData, { walls: [], resZ, resY, floorRes });
             const zAt = (iu) => zPosition - iu / resZ * CONFIG.segmentLength;
 
             for (const side of [-1, 1]) {
@@ -3748,6 +3833,7 @@
                 wall.receiveShadow = true;
                 wall.castShadow = true;
                 segment.add(wall);
+                segment.userData.walls.push(wall);
             }
 
             // Floor and river share one grid, packed tighter around the river, so
@@ -3771,6 +3857,7 @@
             const floor = new THREE.Mesh(floorGeo, rockMaterial);
             floor.receiveShadow = true;
             segment.add(floor);
+            segment.userData.floor = floor;
 
             const waterGeo = new THREE.BufferGeometry();
             const waterPos = floorGeo.getAttribute('position').clone();

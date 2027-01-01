@@ -187,6 +187,19 @@
             background: #45a049;
         }
 
+        /* Owner only: see setupTuning. */
+        #plane-tuning {
+            margin: 8px 0 12px;
+            padding: 2px 10px 10px;
+            border-left: 2px solid #88ff88;
+        }
+
+        #plane-tuning p {
+            margin-top: 6px;
+            font-size: 12px;
+            opacity: 0.8;
+        }
+
         .checkbox-container {
             display: flex;
             align-items: center;
@@ -301,6 +314,18 @@
             <label for="plane">Plane (or press F):</label>
             <select id="plane"></select>
 
+            <div id="plane-tuning" hidden>
+                <label for="plane-speed">Speed: <span id="plane-speed-value" class="value-display"></span>x</label>
+                <input type="range" id="plane-speed" min="0.5" max="10" step="0.1">
+                <label for="plane-roll">Bank rate: <span id="plane-roll-value" class="value-display"></span>&deg;/s</label>
+                <input type="range" id="plane-roll" min="40" max="400" step="5">
+                <button id="plane-default" type="button">Back to default</button>
+                <p id="plane-tuning-note" role="status"></p>
+            </div>
+
+            <label for="canyon-type">Canyon (or press C):</label>
+            <select id="canyon-type"></select>
+
             <label>Time of Day:</label>
             <select id="time-of-day">
                 <option value="morning" selected>Morning (Fog)</option>
@@ -310,9 +335,6 @@
 
             <label>Canyon Detail (LOD): <span id="lod-value" class="value-display">12</span></label>
             <input type="range" id="canyon-lod" min="2" max="20" value="12">
-
-            <label>Flight Speed: <span id="speed-value" class="value-display">5</span>x</label>
-            <input type="range" id="flight-speed" min="0.5" max="10" step="0.1" value="5">
 
             <label>Autopilot (or press T):</label>
             <select id="autopilot-mode">
@@ -370,7 +392,7 @@
         <button id="tilt-btn" type="button" hidden>Steer by tilting</button>
 
         <div id="instructions">
-            <strong>Controls:</strong> W/S - Pitch | A/D - Roll | Space - Shoot | T - Autopilot | G - Aggressiveness | F - Plane | P - Pause
+            <strong>Controls:</strong> W/S - Pitch | A/D - Roll | Space - Shoot | T - Autopilot | G - Aggressiveness | F - Plane | C - Canyon | P - Pause
         </div>
     </div>
 
@@ -1782,16 +1804,51 @@
         import * as THREE from 'three';
         import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-        // three.js blends fog in after tone mapping. Do it before instead, in linear
-        // light, so haze matches the sky and also works in the water's reflection.
+        // Fog takes the colour of the sky behind it, so it is never brighter than the
+        // sky. Near the horizon, where the sky is palest and mostly hidden by the
+        // walls, it stays at the colour the sky has just above the rims.
+        // three.js would blend it in after tone mapping; doing it before, in linear
+        // light, makes it match the sky and also work in the water's reflection.
+        const SKY_GLSL = `
+            vec3 skyColor(vec3 horizon, vec4 top, float h) {
+                return mix(horizon, top.rgb, clamp(pow(max(h, 0.0), top.a), 0.0, 1.0));
+            }
+            vec3 fogSkyColor(vec3 horizon, vec4 top, float h) {
+                return skyColor(horizon, top, max(h, 0.25));
+            }
+        `;
+        // The sky's horizon colour, and its top colour with the gradient's exponent.
+        // Typed arrays, because three.js copies any other uniform per material instead
+        // of sharing it. Its own fogColor is no use here: it arrives converted for the
+        // screen, not in linear light, which made the fog far paler than the sky.
+        const skyHorizon = { value: new Float32Array(3) };
+        const skyTop = { value: new Float32Array(4) };
+        for (const shader of ['basic', 'physical']) {
+            Object.assign(THREE.ShaderLib[shader].uniforms, { uHorizon: skyHorizon, uSkyTop: skyTop });
+        }
+        THREE.ShaderChunk.fog_pars_vertex += `
+            #ifdef USE_FOG
+                varying vec3 vFogRay;
+            #endif
+        `;
+        THREE.ShaderChunk.fog_vertex += `
+            #ifdef USE_FOG
+                vFogRay = transpose(mat3(viewMatrix)) * mvPosition.xyz;
+            #endif
+        `;
+        THREE.ShaderChunk.fog_pars_fragment += `
+            #ifdef USE_FOG
+                varying vec3 vFogRay;
+                uniform vec3 uHorizon;
+                uniform vec4 uSkyTop;
+                ${SKY_GLSL}
+            #endif
+        `;
         THREE.ShaderChunk.opaque_fragment += `
             #ifdef USE_FOG
-                #ifdef FOG_EXP2
-                    float fogFactor = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
-                #else
-                    float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
-                #endif
-                gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fogFactor);
+                float fogFactor = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
+                gl_FragColor.rgb = mix(gl_FragColor.rgb,
+                    fogSkyColor(uHorizon, uSkyTop, normalize(vFogRay).y), fogFactor);
             #endif
         `;
         THREE.ShaderChunk.fog_fragment = '';
@@ -1804,7 +1861,7 @@
             segmentLength: 100,
             visibleSegments: 25,
             lodLevel: 12,
-            flightSpeed: 5,
+            canyon: 'desert',       // key into TERRAINS
             plane: 'f22',           // 'f22' or a key into FIGHTERS
             timeOfDay: 'morning',
             autopilotMode: 'beta',  // 'off', 'alpha', or 'beta'
@@ -2018,30 +2075,194 @@
         let waterMaterial = null;
         let waterTime = 0;
 
-        // Get canyon center position at a given Z
+        // ---------------------------------------------------------------------
+        // Canyon types
+        // ---------------------------------------------------------------------
+        // Each one answers the same questions about its shape:
+        //   center(z)            x of the middle
+        //   column(z)            anything else that depends on z alone; must hold
+        //                        half (rough half width), rim (wall height), and dip
+        //   offset(z, y, side, col)  centre to rock at height y; sets wallInfo.gully
+        //   river(z, col)        where the water is and its half width
+        //   floor(z, x)          ground height, below WATER_LEVEL under the water
+        //   behind(z, back, key) height gained `back` units behind the rim
+        // rimRows: the distances behind the rim that get a row of vertices.
+        // Rims must stay well above FLIGHT.CEILING, so nothing can climb out.
+        // look: which surface createRockMaterial paints. water: tint on the
+        // time-of-day colours. bounce: colour of light coming back off the ground.
+        const TERRAINS = {
+            desert: {
+                label: 'Desert canyon',
+                look: 0,
+                water: { deep: [1, 1, 1], shallow: [1, 1, 1] },
+                rimRows: [1.5, 5, 14, 40, 110, 260, 600],
+                center(z) {
+                    // Create pronounced S-curves with varying radius and angle
+                    const curve1 = pathNoise.noise2D(z * 0.0015, 0) * 120;
+                    const curve2 = pathNoise.noise2D(z * 0.004, 100) * 60;
+                    const curve3 = pathNoise.noise2D(z * 0.01, 200) * 25;
+                    const curve4 = Math.sin(z * 0.002 + pathNoise.noise2D(z * 0.001, 300) * 2) * 70;
+                    return curve1 + curve2 + curve3 + curve4;
+                },
+                column(z) {
+                    return {
+                        // Varies between 1x and 2x
+                        half: (CONFIG.canyonWidth / 2) * (1.0 + (pathNoise.noise2D(z * 0.003, 700) + 1) / 2),
+                        // Cross-section, from V-shape to U-shape
+                        base: 0.12 + (pathNoise.noise2D(z * 0.005, 500) + 1) / 2 * 0.5,
+                        rim: CONFIG.canyonHeight + 40 + pathNoise.noise2D(z * 0.004, 900) * 85,
+                        dip: noise.noise2D(z * 0.0035, 60.5) * 9,          // beds tilt gently
+                        alcoveL: 3 + noise.fbm(z * 0.009, 3.3, 3) * 17,    // buttresses / alcoves
+                        alcoveR: 3 + noise.fbm(z * 0.009, 83.3, 3) * 17
+                    };
+                },
+                offset(z, y, side, col) {
+                    const key = side < 0 ? 0 : 100;
+                    const run = strataSetback(y + col.dip);
+                    const lift = smoothstep(0, 45, y);
+
+                    // Overall V/U profile, stepped by the strata.
+                    let offset = col.half * (col.base + (1 - col.base) * run / col.rim) + run * 0.13;
+
+                    // Buttresses and alcoves, tens of units across.
+                    offset += (side < 0 ? col.alcoveL : col.alcoveR) * (0.5 + 0.5 * lift);
+
+                    // Runoff gullies: near-vertical grooves that wander a little.
+                    const wander = noise.noise2D(z * 0.02 + key, y * 0.018) * 7;
+                    const ridge = noise.ridged((z + wander) * 0.026 + key, y * 0.0025 + key, 3);
+                    const gully = ridge * ridge;
+                    offset += gully * 11 * (0.35 + 0.65 * lift);
+                    wallInfo.gully = gully;
+
+                    // Broken rock faces.
+                    return offset + noise.fbm(z * 0.07 + key, y * 0.1, 3) * 2;
+                },
+                river(z, col) {
+                    const half = THREE.MathUtils.clamp(
+                        col.half * 0.34 * (1 + 0.45 * noise.fbm(z * 0.004, 41.7, 3)), 12, 42);
+                    const room = Math.max(0, col.half * col.base - half);
+                    return { x: col.center + noise.noise2D(z * 0.007, 77.7) * room * 1.3, half };
+                },
+                floor: riverbankHeight,
+                behind(z, back, key) {
+                    const roll = noise.fbm(z * 0.008 + key, back * 0.01, 3) * 22;
+                    return Math.min(3, back * 0.3) + roll * Math.min(1, back / 200);
+                }
+            },
+
+            // A drowned glacial trough: water from wall to wall, grey cliffs scraped
+            // smooth, green shelves, and rounded fells behind.
+            fjord: {
+                label: 'Fjord',
+                look: 1,
+                bounce: 0x4d585a,
+                water: { deep: [0.45, 0.8, 1.25], shallow: [0.5, 0.95, 1.2] },
+                rimRows: [4, 14, 36, 80, 170, 330, 640],
+                center(z) {
+                    return pathNoise.noise2D(z * 0.0011, 0) * 210 + pathNoise.noise2D(z * 0.0029, 100) * 85 +
+                        Math.sin(z * 0.0016 + pathNoise.noise2D(z * 0.0008, 300) * 2) * 80;
+                },
+                column(z) {
+                    return {
+                        half: 74 + pathNoise.noise2D(z * 0.0024, 700) * 34,
+                        rim: 290 + pathNoise.noise2D(z * 0.0035, 900) * 110,
+                        dip: 0,
+                        talusL: 12 + 26 * smoothstep(-0.1, 0.5, noise.noise2D(z * 0.006, 13.5)),
+                        talusR: 12 + 26 * smoothstep(-0.1, 0.5, noise.noise2D(z * 0.006, 53.5)),
+                        spurL: noise.fbm(z * 0.0055, 3.3, 3) * 46,     // headlands and side bays
+                        spurR: noise.fbm(z * 0.0055, 83.3, 3) * 46
+                    };
+                },
+                offset(z, y, side, col) {
+                    const key = side < 0 ? 0 : 100;
+                    const h = Math.max(0, y);
+                    let offset = col.half + (side < 0 ? col.spurL : col.spurR);
+                    offset += (side < 0 ? col.talusL : col.talusR) * (1 - Math.exp(-h / 26)) + h * 0.16;
+                    // Two shelves the ice left, then the rounded shoulder.
+                    const bench = noise.noise2D(z * 0.004 + key, 7.7) * 24;
+                    offset += 13 * smoothstep(84, 100, h + bench) + 17 * smoothstep(158, 178, h + bench);
+                    offset += Math.max(0, h - 205) * 0.9;
+                    const ridge = noise.ridged(z * 0.014 + key, y * 0.0016 + key, 3);
+                    const gully = ridge * ridge;
+                    offset += gully * 15 * smoothstep(0, 40, y);
+                    wallInfo.gully = gully * 0.8;
+                    return offset + noise.fbm(z * 0.045 + key, y * 0.05, 3) * 3.5;
+                },
+                river(z, col) {
+                    return { x: col.center, half: col.half };
+                },
+                floor(z, x) {
+                    // Deep to the foot of the cliffs, with a narrow shore.
+                    const out = x - canyonColumn(z).center;
+                    const shore = getWallOffset(z, WATER_LEVEL, out < 0 ? -1 : 1);
+                    return WATER_LEVEL - RIVER_DEPTH + 7 * smoothstep(-16, 2, Math.abs(out) - shore);
+                },
+                behind(z, back, key) {
+                    const fell = noise.fbm(z * 0.004 + key, back * 0.005, 4) * 0.5 + 0.5;
+                    return back * 0.16 + (fell * 190 - 30) * smoothstep(20, 400, back);
+                }
+            },
+
+            // A high valley: meadows by a small glacial river, forest and scree on
+            // long slopes, and a line of sharp peaks along each side.
+            alps: {
+                label: 'Alps',
+                look: 2,
+                bounce: 0x737d78,
+                water: { deep: [1.6, 2.1, 2.4], shallow: [0.9, 2.0, 2.9] },
+                rimRows: [5, 18, 45, 100, 210, 380, 640],
+                center(z) {
+                    return pathNoise.noise2D(z * 0.0014, 0) * 170 + pathNoise.noise2D(z * 0.0037, 100) * 62 +
+                        Math.sin(z * 0.0019 + pathNoise.noise2D(z * 0.001, 300) * 2) * 75;
+                },
+                column(z) {
+                    return {
+                        half: 38 + pathNoise.noise2D(z * 0.003, 700) * 20,
+                        rim: 330,
+                        dip: 0,
+                        // Spurs reach out from one side, then the other.
+                        spurL: noise.fbm(z * 0.006, 3.3, 3) * 52,
+                        spurR: noise.fbm(z * 0.006, 83.3, 3) * 52,
+                        peakL: 195 + 250 * noise.ridged(z * 0.0038, 21.3, 3) ** 2,
+                        peakR: 195 + 250 * noise.ridged(z * 0.0038, 121.3, 3) ** 2
+                    };
+                },
+                offset(z, y, side, col) {
+                    const key = side < 0 ? 0 : 100;
+                    const h = Math.max(0, y);
+                    const lift = smoothstep(0, 60, h);
+                    // Gentle at the foot, steeper toward the crags.
+                    let offset = col.half + 78 * (1 - Math.exp(-h / 62)) + h * 0.36;
+                    offset += (side < 0 ? col.spurL : col.spurR) * (0.35 + 0.65 * lift);
+                    // Avalanche chutes between rock ribs.
+                    const ridge = noise.ridged(z * 0.013 + key, y * 0.003 + key, 4);
+                    const gully = ridge * ridge;
+                    offset += gully * 24 * lift;
+                    wallInfo.gully = gully * 0.6;
+                    return offset + noise.fbm(z * 0.04 + key, y * 0.045, 4) * (3 + 8 * lift);
+                },
+                top(z, side, col) {
+                    return (side < 0 ? col.peakL : col.peakR) + noise.fbm(z * 0.03, 11.5 + (side < 0 ? 0 : 100), 4) * 34;
+                },
+                river(z, col) {
+                    const half = 13 + 5 * noise.noise2D(z * 0.005, 41.7);
+                    return { x: col.center + noise.noise2D(z * 0.009, 77.7) * Math.max(0, col.half - half) * 0.9, half };
+                },
+                floor: riverbankHeight,
+                behind(z, back, key) {
+                    // Down the far side of the ridge, then up to the next range.
+                    const next = noise.ridged(z * 0.0032 + key, 50 + back * 0.0035, 4);
+                    return -back * 0.55 * (1 - smoothstep(60, 260, back)) + (next * 330 - 110) * smoothstep(80, 380, back);
+                }
+            }
+        };
+
+        function terrain() {
+            return TERRAINS[CONFIG.canyon] || TERRAINS.desert;
+        }
+
         function getCanyonCenter(z) {
-            // Create pronounced S-curves with varying radius and angle
-            const curve1 = pathNoise.noise2D(z * 0.0015, 0) * 120;
-            const curve2 = pathNoise.noise2D(z * 0.004, 100) * 60;
-            const curve3 = pathNoise.noise2D(z * 0.01, 200) * 25;
-            const curve4 = Math.sin(z * 0.002 + pathNoise.noise2D(z * 0.001, 300) * 2) * 70;
-            return curve1 + curve2 + curve3 + curve4;
-        }
-
-        // Get cross-section shape factor (0 = V-shape, 1 = U-shape)
-        function getCrossSectionShape(z) {
-            return (pathNoise.noise2D(z * 0.005, 500) + 1) / 2;
-        }
-
-        // Get canyon width multiplier (varies between 1x and 2x)
-        function getCanyonWidthMultiplier(z) {
-            return 1.0 + (pathNoise.noise2D(z * 0.003, 700) + 1) / 2;
-        }
-
-        // Height of the canyon rim. Never drops near CEILING, so the plane cannot
-        // climb out over the top.
-        function getCanyonRimHeight(z) {
-            return CONFIG.canyonHeight + 40 + pathNoise.noise2D(z * 0.004, 900) * 85;
+            return terrain().center(z);
         }
 
         // Everything about the canyon that depends on z alone. Meshing asks for
@@ -2053,13 +2274,8 @@
             columnCache = {
                 z, noise, pathNoise,
                 center: getCanyonCenter(z),
-                half: (CONFIG.canyonWidth / 2) * getCanyonWidthMultiplier(z),
-                base: 0.12 + getCrossSectionShape(z) * 0.5,
-                rim: getCanyonRimHeight(z),
-                dip: noise.noise2D(z * 0.0035, 60.5) * 9,          // beds tilt gently
-                alcoveL: 3 + noise.fbm(z * 0.009, 3.3, 3) * 17,    // buttresses / alcoves
-                alcoveR: 3 + noise.fbm(z * 0.009, 83.3, 3) * 17,
-                ext: 0                                              // see floorExtent
+                ext: 0,                                             // see floorExtent
+                ...terrain().column(z)
             };
             return columnCache;
         }
@@ -2071,34 +2287,16 @@
         const wallInfo = { strata: 0, gully: 0 };
         function getWallOffset(z, y, side) {
             const col = canyonColumn(z);
-            const key = side < 0 ? 0 : 100;
-            const strata = y + col.dip;
-            const run = strataSetback(strata);
-            const lift = smoothstep(0, 45, y);
-
-            // Overall V/U profile, stepped by the strata.
-            let offset = col.half * (col.base + (1 - col.base) * run / col.rim) + run * 0.13;
-
-            // Buttresses and alcoves, tens of units across.
-            offset += (side < 0 ? col.alcoveL : col.alcoveR) * (0.5 + 0.5 * lift);
-
-            // Runoff gullies: near-vertical grooves that wander a little.
-            const wander = noise.noise2D(z * 0.02 + key, y * 0.018) * 7;
-            const ridge = noise.ridged((z + wander) * 0.026 + key, y * 0.0025 + key, 3);
-            const gully = ridge * ridge;
-            offset += gully * 11 * (0.35 + 0.65 * lift);
-
-            // Broken rock faces.
-            offset += noise.fbm(z * 0.07 + key, y * 0.1, 3) * 2;
-
-            wallInfo.strata = strata;
-            wallInfo.gully = gully;
+            const offset = terrain().offset(z, y, side, col);
+            wallInfo.strata = y + col.dip;
             return Math.max(offset, 9);
         }
 
         // Top edge of the wall mesh.
         function getWallTop(z, side) {
-            return canyonColumn(z).rim + noise.fbm(z * 0.025, 11.5 + (side < 0 ? 0 : 100), 3) * 16;
+            const col = canyonColumn(z);
+            if (terrain().top) return terrain().top(z, side, col);
+            return col.rim + noise.fbm(z * 0.025, 11.5 + (side < 0 ? 0 : 100), 3) * 16;
         }
 
         // Read a wall or floor mesh exactly as it is drawn. Cut its facets at this z
@@ -2157,7 +2355,7 @@
                     return false;
                 };
                 if (first > last) continue;
-                const wallRows = resY + RIM_ROWS.length + 1;
+                const wallRows = resY + RIM_ROWS + 1;
                 if (reaches(walls[0], wallRows, resY, 1, y, 0, 1, x - r) ||
                     reaches(walls[1], wallRows, resY, 1, y, 0, -1, x + r) ||
                     reaches(floor, floorRes + 1, floorRes, 0, x, 1, 1, y - r)) return true;
@@ -2176,9 +2374,9 @@
             }
             const { walls, floor, resZ, resY, floorRes } = lastSegment.userData;
             const row = Math.min((top - z) / CONFIG.segmentLength * resZ, resZ - 1e-6);
-            const left = drawnSurface(walls[0], resY + RIM_ROWS.length + 1, resY, row, 1, y);
+            const left = drawnSurface(walls[0], resY + RIM_ROWS + 1, resY, row, 1, y);
             if (left !== null && x < left) return true;
-            const right = drawnSurface(walls[1], resY + RIM_ROWS.length + 1, resY, row, 1, y);
+            const right = drawnSurface(walls[1], resY + RIM_ROWS + 1, resY, row, 1, y);
             if (right !== null && x > right) return true;
             const ground = drawnSurface(floor, floorRes + 1, floorRes, row, 0, x);
             return ground !== null && y < ground;
@@ -2197,18 +2395,18 @@
             return col.ext;
         }
 
-        // The river: it wanders across the floor and varies in width.
+        // The river: centre and half width.
         function getRiver(z) {
-            const col = canyonColumn(z);
-            const half = THREE.MathUtils.clamp(
-                col.half * 0.34 * (1 + 0.45 * noise.fbm(z * 0.004, 41.7, 3)), 12, 42);
-            const room = Math.max(0, col.half * col.base - half);
-            return { x: col.center + noise.noise2D(z * 0.007, 77.7) * room * 1.3, half };
+            return terrain().river(z, canyonColumn(z));
+        }
+
+        function getFloorHeight(z, x) {
+            return terrain().floor(z, x);
         }
 
         // Ground height. Smooth across the waterline, so the shore is a clean,
         // natural line rather than noise poking up through the surface.
-        function getFloorHeight(z, x) {
+        function riverbankHeight(z, x) {
             const river = getRiver(z);
             const side = x < river.x ? 0 : 50;
             const edge = river.half * (1 + 0.14 * noise.fbm(z * 0.035, 20 + side, 2));
@@ -2237,7 +2435,7 @@
             PULL:         1.9,    // extra g with the stick held back
             PUSH:        -1.7,
             LIFT_RESP:    14,     // 1/s, how fast lift follows the stick
-            ROLL_RATE:    3.4,    // rad/s
+            ROLL_RATE:    3.4,    // rad/s, set for each plane by applyTuning
             ROLL_RESP:    18,     // 1/s, how fast the roll rate builds
             MAX_BANK:     1.3,
             MAX_CLIMB:    0.6,    // rad, steepest flight path
@@ -2331,7 +2529,13 @@
         // How firmly the line is drawn to that position. Faster means gentler, so
         // the swings from wall to wall stay within what the plane can turn.
         function hugPull() {
-            return 0.0012 * getAggression().grip * Math.pow(Math.max(1, CONFIG.flightSpeed / 4), -3);
+            return 0.0012 * getAggression().grip * Math.pow(Math.max(1, planeSpeed() / 4), -3) * nimble() ** 4;
+        }
+        // How readily the plane banks, up to 1. A slow roller needs a calmer line and a
+        // calmer hand on the stick, or it is still banking one way when it has to go
+        // the other.
+        function nimble() {
+            return Math.min(1, FLIGHT.ROLL_RATE / 3.4);
         }
         function getAggression() {
             return AGGRESSION[CONFIG.aggression] || AGGRESSION.balanced;
@@ -2527,7 +2731,7 @@
             const curv = samplePath(s.z - along * AP.LEAD_T).curv;
             const line = samplePath(s.z);
 
-            const wn = clamp(s.v / AP.WN_LEN, AP.WN_MIN, AP.WN_MAX);
+            const wn = clamp(s.v / AP.WN_LEN, AP.WN_MIN, AP.WN_MAX) * nimble();
             const off = s.x - line.x;
             const offRate = -s.v * Math.sin(s.heading) + along * line.slope;
             let accel = curv * along * along
@@ -2608,7 +2812,7 @@
             flight.y = p.y;
             flight.heading = Math.atan(p.slope);
             // Enter already banked for the first bend, at a speed that fits it.
-            const requested = 50 * CONFIG.flightSpeed;
+            const requested = 50 * planeSpeed();
             const safe = safeMargin(requested) * 2;
             for (; autopilotThrottle > 0.3; autopilotThrottle -= 0.1) {
                 flight.v = requested * autopilotThrottle;
@@ -2708,6 +2912,8 @@
 
             createCounter();
 
+            fillCanyonMenu();
+
             // Create game elements
             noiseTexture = createNoiseTexture();
             createRockMaterial();    // both must exist before canyon segments are built
@@ -2723,6 +2929,7 @@
 
             // Event listeners
             setupEventListeners();
+            setupTuning();
 
             // Start game loop
             animate();
@@ -2733,7 +2940,7 @@
         const TIME_OF_DAY = {
             morning: {
                 sky:  { top: 0x6fa8d6, horizon: 0xcfe0ea, exponent: 0.55 },
-                fog:  { color: 0xb4c8d6, density: 0.0011 },
+                fog:  { density: 0.0011 },
                 sunDir: [120, 55, -120],
                 sunGlow: 0.35, sunGlowPow: 220.0, sunColor: 0xffe3b0,
                 ambient: { color: 0x9fb6cf, intensity: 0.55 },
@@ -2748,7 +2955,7 @@
             },
             noon: {
                 sky:  { top: 0x2f7fd8, horizon: 0xbcd8ef, exponent: 0.7 },
-                fog:  { color: 0xd4e6f4, density: 0.0006 },
+                fog:  { density: 0.0006 },
                 sunDir: [10, 220, -60],
                 sunGlow: 0.25, sunGlowPow: 400.0, sunColor: 0xfffff2,
                 ambient: { color: 0xdfe8f0, intensity: 0.45 },
@@ -2761,7 +2968,7 @@
             },
             sunset: {
                 sky:  { top: 0x4a4a78, horizon: 0xf09a62, exponent: 0.6 },
-                fog:  { color: 0xd09a78, density: 0.0010 },
+                fog:  { density: 0.0010 },
                 sunDir: [-220, 22, -110],
                 sunGlow: 0.6, sunGlowPow: 90.0, sunColor: 0xff6a2a,
                 ambient: { color: 0xa9705a, intensity: 0.4 },
@@ -2776,6 +2983,11 @@
 
         function getTOD() {
             return TIME_OF_DAY[CONFIG.timeOfDay] || TIME_OF_DAY.morning;
+        }
+
+        // Light thrown back up by the ground has the ground's colour.
+        function getBounce() {
+            return terrain().bounce ?? getTOD().bounce.color;
         }
 
         // Tileable noise shared by the rock and water shaders. RG holds the slope of
@@ -2890,16 +3102,21 @@
         // geometry carries the big shapes; bedding, cracks, desert varnish, dust,
         // scrub and wet shoreline are worked out per pixel in world space.
         // aRock = (height in the strata column, crevice darkness, 0 wall / 1 floor)
+        // LOOK (from TERRAINS) picks the surface: 0 desert, 1 fjord, 2 alps.
+        let strataTexture = null;
         function createRockMaterial() {
-            const strataTexture = createStrataTexture();
+            strataTexture ??= createStrataTexture();
+            if (rockMaterial) rockMaterial.dispose();
             rockMaterial = new THREE.MeshStandardMaterial({
                 roughness: 0.93,
                 metalness: 0,
-                envMapIntensity: 0.65
+                envMapIntensity: 0.65,
+                defines: { STANDARD: '', LOOK: terrain().look }
             });
             rockMaterial.onBeforeCompile = (shader) => {
                 shader.uniforms.uNoise = { value: noiseTexture };
                 shader.uniforms.uStrata = { value: strataTexture };
+                shader.uniforms.uTime = waterMaterial.uniforms.uTime;
                 shader.vertexShader = shader.vertexShader
                     .replace('#include <common>', `#include <common>
                         attribute vec3 aRock;
@@ -2914,6 +3131,7 @@
                     .replace('#include <common>', `#include <common>
                         uniform sampler2D uNoise;
                         uniform sampler2D uStrata;
+                        uniform float uTime;
                         varying vec3 vRock;
                         varying vec3 vRockPos;
                         varying vec3 vRockNormal;
@@ -2938,6 +3156,9 @@
                         vec4 ground = texture2D(uNoise, vRockPos.xz * 0.013);
                         vec4 grain = texture2D(uNoise, vRockPos.xz * 0.11);
 
+                        float steep = 1.0 - smoothstep(0.25, 0.6, rN.y);
+                        float flatness = smoothstep(0.5, 0.85, rN.y + (ground.a - 0.5) * 0.35);
+                    #if LOOK == 0
                         // Bedded rock. Two copies of the column, each bent by its own slow
                         // noise, fade in and out of each other along the canyon: beds rise,
                         // sink, pinch out and merge instead of running parallel.
@@ -2956,20 +3177,64 @@
                         rock *= 0.82 + 0.36 * broad.a;
 
                         // Desert varnish: dark mineral stains running down the cliffs.
-                        float steep = 1.0 - smoothstep(0.25, 0.6, rN.y);
                         float stain = smoothstep(0.54, 0.74, streak.a) * smoothstep(0.35, 0.6, broad.a);
                         rock = mix(rock, rock * vec3(0.36, 0.31, 0.32), stain * steep * 0.75);
 
                         // Dust and rubble settle on ledges, with scrub on the flats.
                         vec3 dust = mix(vec3(0.38, 0.17, 0.085), vec3(0.50, 0.29, 0.16), ground.b);
-                        float flatness = smoothstep(0.5, 0.85, rN.y + (ground.a - 0.5) * 0.35);
                         rock = mix(rock, dust, max(flatness * 0.85, isFloor));
                         float scrub = smoothstep(0.60, 0.68, grain.a) * smoothstep(0.46, 0.58, ground.a);
                         rock = mix(rock, vec3(0.085, 0.105, 0.045), scrub * flatness * smoothstep(2.5, 5.0, above) * 0.85);
 
+                        vec3 gravel = vec3(0.36, 0.27, 0.19);
+                    #else
+                        // Fine noise on the walls themselves, where the ground's would smear.
+                        vec4 face = texture2D(uNoise, vec2(along * 0.031, vRockPos.y * 0.027));
+                        vec4 crumb = texture2D(uNoise, vec2(along * 0.13, vRockPos.y * 0.12));
+                        // Banded grey gneiss, darker where water seeps down it.
+                        vec3 rock = mix(vec3(0.115, 0.120, 0.128), vec3(0.285, 0.275, 0.262), smoothstep(0.3, 0.7, face.b * 0.6 + broad.a * 0.4));
+                        rock *= 0.72 + 0.56 * crumb.b;
+                        rock *= 1.0 - 0.5 * steep * smoothstep(0.52, 0.72, streak.a);
+                        vec3 gravel = vec3(0.29, 0.29, 0.28);
+                      #if LOOK == 1
+                        // Moss and grass hold on wherever it is not sheer, birch and pine
+                        // lower down, heath and old snow on the fells.
+                        float low = 1.0 - smoothstep(70.0, 190.0, above + (broad.b - 0.5) * 90.0);
+                        float green = smoothstep(0.22, 0.46, rN.y + (face.a - 0.5) * 0.5 + low * 0.14);
+                        vec3 grass = mix(vec3(0.060, 0.095, 0.026), vec3(0.125, 0.150, 0.045), crumb.a);
+                        grass = mix(vec3(0.155, 0.135, 0.070), grass, 1.0 - smoothstep(190.0, 300.0, above));
+                        rock = mix(rock, grass, green * 0.92);
+                        float trees = smoothstep(0.47, 0.60, face.b * 0.5 + broad.b * 0.5) * low * smoothstep(0.12, 0.34, rN.y);
+                        rock = mix(rock, vec3(0.018, 0.038, 0.016) * (0.6 + 1.1 * crumb.b), trees * 0.9);
+                        float snow = smoothstep(255.0, 330.0, above + (broad.a - 0.5) * 130.0) * smoothstep(0.45, 0.75, rN.y + (ground.a - 0.5) * 0.5);
+                        rock = mix(rock, vec3(0.74, 0.78, 0.83), snow);
+                        // Waterfalls: one in most 210-unit stretches of each wall.
+                        float reach = vRockPos.z / 210.0 + (rN.x > 0.0 ? 0.0 : 37.5);
+                        vec4 dice = texture2D(uNoise, vec2(floor(reach) * 0.137, floor(reach) * 0.291));
+                        float fallAt = 0.5 + (dice.b - 0.5) * 1.1 + (texture2D(uNoise, vec2(floor(reach) * 0.21, vRockPos.y * 0.004)).b - 0.5) * 0.045;
+                        float spread = mix(0.0165, 0.0055, smoothstep(0.0, 190.0, above));
+                        float fall = 1.0 - smoothstep(0.35, 1.0, abs(fract(reach) - fallAt) / spread);
+                        vec4 spray = texture2D(uNoise, vec2(vRockPos.z * 0.16, vRockPos.y * 0.012 + uTime * 0.42));
+                        fall *= smoothstep(0.38, 0.47, dice.a) * (0.45 + 0.75 * spray.b) * (1.0 - isFloor) * (1.0 - smoothstep(230.0, 262.0, above));
+                        rock = mix(rock, vec3(0.80, 0.85, 0.88), clamp(fall, 0.0, 1.0));
+                      #else
+                        // Meadow, then forest, then scree and crag, then snow.
+                        float h = above + (broad.b - 0.5) * 70.0;
+                        vec3 meadow = mix(vec3(0.085, 0.145, 0.030), vec3(0.185, 0.215, 0.060), ground.b * 0.5 + crumb.a * 0.5);
+                        float grassy = (1.0 - smoothstep(75.0, 150.0, h)) * smoothstep(0.24, 0.50, rN.y + (face.a - 0.5) * 0.45);
+                        rock = mix(rock, meadow, max(grassy, isFloor));
+                        float trees = smoothstep(0.43, 0.56, face.b * 0.45 + broad.a * 0.55) * (1.0 - smoothstep(70.0, 112.0, h))
+                            * smoothstep(7.0, 15.0, above) * smoothstep(0.15, 0.36, rN.y);
+                        rock = mix(rock, vec3(0.014, 0.034, 0.018) * (0.55 + 1.2 * crumb.b), trees * 0.94);
+                        // It lies deepest on shelves and in the chutes, and slides off cliffs.
+                        float snow = smoothstep(-22.0, 22.0, h - 150.0 + (rN.y - 0.42) * 190.0 + vRock.y * 60.0 + (face.a - 0.5) * 90.0) * smoothstep(85.0, 130.0, above);
+                        rock = mix(rock, vec3(0.80, 0.84, 0.90) * (0.9 + 0.2 * crumb.b), snow);
+                      #endif
+                    #endif
+
                         // Shore: pale gravel, then a dark wet band, then the bed.
                         float beach = isFloor * (1.0 - smoothstep(1.0, 3.6, above + (ground.b - 0.5) * 2.5));
-                        rock = mix(rock, vec3(0.36, 0.27, 0.19) * (0.75 + 0.5 * grain.b), beach);
+                        rock = mix(rock, gravel * (0.75 + 0.5 * grain.b), beach);
                         float wet = 1.0 - smoothstep(0.1, 0.9, above + (grain.b - 0.5) * 0.5);
                         rock *= mix(1.0, 0.45, wet);
 
@@ -3017,7 +3282,8 @@
                     uDeepColor:     { value: new THREE.Color() },
                     uShallowColor:  { value: new THREE.Color() },
                     uFoamColor:     { value: new THREE.Color() },
-                    uFogColor:      { value: new THREE.Color() },
+                    uHorizon:       skyHorizon,
+                    uSkyTop:        skyTop,
                     uFogDensity:    { value: 0.0016 }
                 },
                 vertexShader: `
@@ -3041,11 +3307,13 @@
                     uniform vec3 uDeepColor;
                     uniform vec3 uShallowColor;
                     uniform vec3 uFoamColor;
-                    uniform vec3 uFogColor;
+                    uniform vec3 uHorizon;
+                    uniform vec4 uSkyTop;
                     uniform float uFogDensity;
                     varying float vDepth;
                     varying vec3 vWorldPos;
                     varying vec4 vReflect;
+                    ${SKY_GLSL}
 
                     // One layer of ripples: noise slope, turned to its own heading so
                     // the layers never line up into stripes, drifting downstream.
@@ -3098,7 +3366,7 @@
                         alpha = max(alpha, foam) * smoothstep(0.0, 0.12, vDepth);
 
                         float fog = 1.0 - exp(-dist * dist * uFogDensity * uFogDensity);
-                        gl_FragColor = vec4(mix(col, uFogColor, fog), alpha);
+                        gl_FragColor = vec4(mix(col, fogSkyColor(uHorizon, uSkyTop, -V.y), fog), alpha);
                         #include <tonemapping_fragment>
                         #include <colorspace_fragment>
                     }
@@ -3149,10 +3417,10 @@
             if (!waterMaterial) return;
             const t = getTOD();
             const u = waterMaterial.uniforms;
-            u.uDeepColor.value.setRGB(...t.water.deep);
-            u.uShallowColor.value.setRGB(...t.water.shallow);
+            const tint = terrain().water;
+            u.uDeepColor.value.setRGB(...t.water.deep.map((v, i) => v * tint.deep[i]));
+            u.uShallowColor.value.setRGB(...t.water.shallow.map((v, i) => v * tint.shallow[i]));
             u.uFoamColor.value.setRGB(...t.water.foam);
-            u.uFogColor.value.set(t.fog.color);
             u.uFogDensity.value = t.fog.density;
         }
 
@@ -3173,18 +3441,17 @@
             const t = getTOD();
 
             // Scene fog gives the canyon atmospheric depth at every time of day.
-            // The sky sphere itself is NOT fogged; its horizon colour matches the
-            // fog colour, so distant geometry melts into the horizon seamlessly
-            // while the sky gradient and sun stay crisp.
-            scene.fog = new THREE.FogExp2(t.fog.color, t.fog.density);
+            // The sky sphere itself is NOT fogged: the fog copies the sky's gradient
+            // (fogSkyColor), so its colour here is the sky's horizon.
+            scene.fog = new THREE.FogExp2(t.sky.horizon, t.fog.density);
+            skyHorizon.value.set(new THREE.Color(t.sky.horizon).toArray());
+            skyTop.value.set([...new THREE.Color(t.sky.top).toArray(), t.sky.exponent]);
 
             const skyGeo = new THREE.SphereGeometry(2000, 32, 24);
             const skyMat = new THREE.ShaderMaterial({
                 uniforms: {
-                    topColor:     { value: new THREE.Color(t.sky.top) },
-                    horizonColor: { value: new THREE.Color(t.sky.horizon) },
-                    hazeColor:    { value: new THREE.Color(t.fog.color) },
-                    exponent:     { value: t.sky.exponent },
+                    uSkyTop:      skyTop,
+                    uHorizon:     skyHorizon,
                     uSunDir:      { value: new THREE.Vector3(t.sunDir[0], t.sunDir[1], t.sunDir[2]).normalize() },
                     uSunColor:    { value: new THREE.Color(t.sunColor) },
                     uSunGlow:     { value: t.sunGlow },
@@ -3200,10 +3467,9 @@
                     }
                 `,
                 fragmentShader: `
-                    uniform vec3 topColor;
-                    uniform vec3 horizonColor;
-                    uniform vec3 hazeColor;
-                    uniform float exponent;
+                    uniform vec4 uSkyTop;
+                    uniform vec3 uHorizon;
+                    ${SKY_GLSL}
                     uniform vec3 uSunDir;
                     uniform vec3 uSunColor;
                     uniform float uSunGlow;
@@ -3215,10 +3481,7 @@
                         vec3 dir = normalize(vWorldPosition - cameraPosition);
                         float h = dir.y;
 
-                        // Three-stop gradient: haze -> horizon glow band -> sky top.
-                        float up = clamp(pow(max(h, 0.0), exponent), 0.0, 1.0);
-                        vec3 col = mix(horizonColor, topColor, up);
-                        col = mix(hazeColor, col, smoothstep(-0.08, 0.16, h));
+                        vec3 col = skyColor(uHorizon, uSkyTop, h);
 
                         // Sun: broad atmospheric glow + a crisp disk, both punching
                         // through the haze so the light source reads clearly.
@@ -3266,11 +3529,9 @@
                 side: THREE.BackSide,
                 depthWrite: false,
                 uniforms: {
-                    topColor:     { value: new THREE.Color(t.sky.top) },
-                    horizonColor: { value: new THREE.Color(t.sky.horizon) },
-                    hazeColor:    { value: new THREE.Color(t.fog.color) },
-                    groundColor:  { value: new THREE.Color(t.bounce.color) },
-                    exponent:     { value: t.sky.exponent },
+                    uSkyTop:      skyTop,
+                    uHorizon:     skyHorizon,
+                    groundColor:  { value: new THREE.Color(getBounce()) },
                     uSunDir:      { value: new THREE.Vector3(t.sunDir[0], t.sunDir[1], t.sunDir[2]).normalize() },
                     uSunColor:    { value: new THREE.Color(t.sunColor) }
                 },
@@ -3282,16 +3543,16 @@
                     }
                 `,
                 fragmentShader: `
-                    uniform vec3 topColor, horizonColor, hazeColor, groundColor, uSunColor;
-                    uniform float exponent;
+                    uniform vec4 uSkyTop;
+                    uniform vec3 uHorizon, groundColor, uSunColor;
+                    ${SKY_GLSL}
                     uniform vec3 uSunDir;
                     varying vec3 vDir;
 
                     void main() {
                         vec3 d = normalize(vDir);
                         float h = d.y;
-                        vec3 sky = mix(horizonColor, topColor, clamp(pow(max(h, 0.0), exponent), 0.0, 1.0));
-                        sky = mix(hazeColor, sky, smoothstep(-0.05, 0.18, h));
+                        vec3 sky = skyColor(uHorizon, uSkyTop, h);
                         // A broad sun lobe, no hard disk: convolution would only
                         // alias a disk, and the directional light carries the
                         // direct sun anyway. This is what tilts the ambient so
@@ -3330,7 +3591,7 @@
             // light covers the few non-standard materials, which ignore
             // scene.environment, and softens the sky-to-ground transition.
             buildEnvironment();
-            const hemi = new THREE.HemisphereLight(t.sky.horizon, t.bounce.color, 0.30);
+            const hemi = new THREE.HemisphereLight(t.sky.horizon, getBounce(), 0.30);
             scene.add(hemi);
 
             // Three-point rig. The sky fill comes from the sun's opposite side and
@@ -3344,7 +3605,7 @@
             fill.position.set(-sunPosition.x, Math.abs(sunPosition.y) * 0.5 + 70, -sunPosition.z);
             scene.add(fill);
 
-            const bounce = new THREE.DirectionalLight(t.bounce.color, t.bounce.intensity);
+            const bounce = new THREE.DirectionalLight(getBounce(), t.bounce.intensity);
             bounce.position.set(sunPosition.x * 0.25, -100, sunPosition.z * 0.25);
             scene.add(bounce);
 
@@ -3819,7 +4080,7 @@
         }
 
         const FIGHTERS = {
-            spitfire: { era: 'World War II', name: 'Supermarine Spitfire', build(k) {
+            spitfire: { era: 'World War II', name: 'Supermarine Spitfire', speed: 2.6, roll: 200, build(k) {
                 const [green, brown, sky] = [0x4b5a38, 0x6f5a3c, 0x9fb2b8];
                 k.prop(0, 0, 1.6, 4, 0x1e1e1e, { w: 0.38, l: 0.75 });
                 k.body([green, brown, green, green, brown, green, 0xb9c8c4, green], [[0.75, 0, 0.4, 0.42], [1.5, 0, 0.42, 0.52], [2.8, 0, 0.44, 0.56], [3.9, 0.02, 0.45, 0.6],
@@ -3832,7 +4093,7 @@
                 k.wing(green, roundWing(1.6, 1.15, 8.3, 0.45, 0.28, 0, 0.05), { b: sky });
                 k.fin([brown, green, green], [[0.2, 0, 7.7, 9.3], [0.8, 0, 8.05, 9.5], [1.3, 0, 8.4, 9.4], [1.5, 0, 8.7, 9.15]]);
             } },
-            bf109: { era: 'World War II', name: 'Messerschmitt Bf 109', build(k) {
+            bf109: { era: 'World War II', name: 'Messerschmitt Bf 109', speed: 2.6, roll: 180, build(k) {
                 const [grey, dark, pale, yellow] = [0x7d868a, 0x59636a, 0xa9b6bd, 0xe0a92a];
                 k.prop(0, 0, 1.5, 3, 0x2b3a2c, { w: 0.36, l: 0.7 });
                 k.body([yellow, grey, grey, dark, grey, grey], [[0.7, 0, 0.38, 0.4], [1.5, -0.03, 0.42, 0.52], [2.7, 0, 0.42, 0.56], [3.7, 0.03, 0.41, 0.58],
@@ -3845,7 +4106,7 @@
                 k.wing(grey, [[0.05, 0.62, 7.55, 8.55], [1.3, 0.62, 7.75, 8.5], [1.5, 0.62, 7.95, 8.4]], { b: pale });
                 k.fin([grey, yellow, yellow], [[0.2, 0, 7.5, 8.75], [0.9, 0, 7.85, 8.95], [1.35, 0, 8.15, 8.9], [1.45, 0, 8.3, 8.75]]);
             } },
-            zero: { era: 'World War II', name: 'Mitsubishi A6M Zero', build(k) {
+            zero: { era: 'World War II', name: 'Mitsubishi A6M Zero', speed: 2.4, roll: 240, build(k) {
                 const [white, black] = [0xc9cbbd, 0x24272b];
                 k.prop(0, 0, 1.5, 3, 0x8b2f24, { w: 0.26, l: 0.6 });
                 k.body([black, black, white, white, white, white], [[0.5, 0, 0.5, 0.52], [0.85, 0, 0.58, 0.6], [1.9, 0, 0.58, 0.62], [3.4, 0.02, 0.5, 0.6],
@@ -3857,7 +4118,7 @@
                 k.wing(white, [[0.05, 0.25, 7.3, 8.6], [1.7, 0.25, 7.6, 8.45], [2.1, 0.25, 7.85, 8.3]]);
                 k.fin([white, 0xb3202a, white], [[0.15, 0, 6.9, 8.7], [0.9, 0, 7.5, 8.8], [1.15, 0, 7.7, 8.75], [1.5, 0, 8, 8.55]]);
             } },
-            p38: { era: 'World War II', name: 'Lockheed P-38 Lightning', build(k) {
+            p38: { era: 'World War II', name: 'Lockheed P-38 Lightning', speed: 2.6, roll: 140, build(k) {
                 const [silver, dark, red] = [0xb4b9bd, 0x4a5240, 0xa83a30];
                 k.body([dark, silver, silver, silver], [[1.2, 0, 0.1, 0.1], [2, 0, 0.36, 0.36], [3.4, 0.02, 0.5, 0.55], [5.6, 0.05, 0.45, 0.5], [7.4, 0.1, 0.06, 0.08]], { top: [dark, dark, silver, silver] });
                 k.canopy([[3.1, 0.45, 0.2, 0.05], [3.8, 0.72, 0.32, 0.3], [4.8, 0.72, 0.32, 0.28], [6, 0.42, 0.14, 0.06]]);
@@ -3870,7 +4131,7 @@
                 k.wing(silver, [[0, 0.2, 10, 11.1], [2.45, 0.2, 10, 11.1], [3.2, 0.2, 10.15, 11]]);
                 k.fin([silver, silver, red, red], [[-0.75, 2.45, 10.3, 11], [-0.3, 2.45, 9.9, 11.3], [0.5, 2.45, 9.9, 11.35], [1, 2.45, 10.1, 11.2], [1.2, 2.45, 10.4, 10.9]], { pair: true });
             } },
-            p47: { era: 'World War II', name: 'Republic P-47 Thunderbolt', build(k) {
+            p47: { era: 'World War II', name: 'Republic P-47 Thunderbolt', speed: 2.7, roll: 170, build(k) {
                 const [olive, grey, red, white] = [0x50583e, 0x8f979a, 0xa83028, 0xd8d8d0];
                 k.prop(0, 0.05, 1.95, 4, 0x8f979a, { w: 0.22, l: 0.6 });
                 k.body([red, olive, olive, olive, olive, olive], [[0.5, 0, 0.62, 0.78], [0.95, 0, 0.72, 0.9], [2.2, 0, 0.72, 0.95], [4.2, 0, 0.64, 0.92],
@@ -3882,7 +4143,7 @@
                 k.wing(olive, [[0.1, 0.35, 8.7, 10.3], [1.9, 0.35, 9, 10.2], [2.45, 0.35, 9.35, 10]], { b: grey });
                 k.fin([olive, white, olive, olive], [[0.3, 0, 8.3, 10.6], [1, 0, 8.9, 10.9], [1.3, 0, 9.05, 10.95], [1.9, 0, 9.4, 10.85], [2.15, 0, 9.75, 10.6]]);
             } },
-            corsair: { era: 'World War II', name: 'Vought F4U Corsair', build(k) {
+            corsair: { era: 'World War II', name: 'Vought F4U Corsair', speed: 2.7, roll: 190, build(k) {
                 const [navy, blue, pale] = [0x2c3f63, 0x3c5480, 0x8fa3b8];
                 k.prop(0, 0, 2, 3, 0xd0a52c, { w: 0.2, l: 0.6 });
                 k.body([0x1f2c48, navy, navy, navy, navy, navy], [[0.5, 0, 0.58, 0.58], [0.9, 0, 0.68, 0.68], [2.2, 0, 0.66, 0.7], [4.2, 0.02, 0.56, 0.7],
@@ -3894,7 +4155,7 @@
                 k.wing(blue, [[0.1, 0.3, 8, 9.5], [2, 0.3, 8.3, 9.35], [2.5, 0.3, 8.6, 9.2]], { b: pale });
                 k.fin([navy, blue, navy], [[0.2, 0, 7, 9.1], [0.9, 0, 7.6, 9.3], [1.6, 0, 8, 9.25], [1.85, 0, 8.3, 9]]);
             } },
-            p51: { era: 'World War II', name: 'P-51 Mustang', build(k) {
+            p51: { era: 'World War II', name: 'P-51 Mustang', speed: 2.8, roll: 180, build(k) {
                 const [silver, olive, red] = [0xbfc4c8, 0x3f4636, 0xb03028];
                 k.metal = true;
                 k.prop(0, 0, 1.7, 4, red, { w: 0.38, l: 0.8 });
@@ -3908,7 +4169,7 @@
                 k.wing(silver, [[0.05, 0.35, 7.9, 9.1], [1.8, 0.35, 8.2, 9], [2, 0.35, 8.35, 8.95]]);
                 k.fin([silver, silver, red], [[0.3, 0, 7.2, 9.5], [0.75, 0, 8.1, 9.65], [1.5, 0, 8.45, 9.5], [1.75, 0, 8.6, 9.4]]);
             } },
-            me262: { era: 'World War II', name: 'Messerschmitt Me 262', build(k) {
+            me262: { era: 'World War II', name: 'Messerschmitt Me 262', speed: 3, roll: 130, build(k) {
                 const [green, dark, pale] = [0x5d6a4c, 0x414d3c, 0x9fb0b4];
                 k.body([pale, green, dark, green, dark, green], [[0, -0.1, 0.06, 0.06], [0.7, -0.06, 0.34, 0.34], [2.4, 0, 0.56, 0.58], [4.6, 0.02, 0.62, 0.66],
                     [6.6, 0.1, 0.48, 0.54], [8.6, 0.24, 0.26, 0.34], [10.5, 0.4, 0.04, 0.08]], { b: pale, n: 8 });
@@ -3923,7 +4184,7 @@
                 k.fin([green, dark, green], [[0.35, 0, 8.2, 10.4], [0.9, 0, 8.9, 10.5], [1.9, 0, 9.5, 10.6], [2.1, 0, 9.75, 10.5]]);
             } },
 
-            mig15: { era: 'Cold War', name: 'MiG-15', build(k) {
+            mig15: { era: 'Cold War', name: 'MiG-15', speed: 3.3, roll: 150, build(k) {
                 const [silver, red] = [0xb9bec2, 0xb52a2a];
                 k.metal = true;
                 k.body([red, silver, silver, silver, silver, silver], [[0, 0, 0.44, 0.46], [0.5, 0, 0.56, 0.58], [2, 0, 0.7, 0.74], [4.4, 0, 0.72, 0.78],
@@ -3937,7 +4198,7 @@
                 k.fin([silver, silver, red], [[0.4, 0, 5.6, 8.3], [1, 0, 6.8, 8.9], [2, 0, 7.9, 9.6], [2.6, 0, 8.6, 10]]);
                 k.wing(silver, [[0.02, 1.95, 7.75, 9.2], [1.6, 1.95, 9, 9.95], [1.75, 1.95, 9.3, 9.95]]);
             } },
-            f86: { era: 'Cold War', name: 'F-86 Sabre', build(k) {
+            f86: { era: 'Cold War', name: 'F-86 Sabre', speed: 3.4, roll: 200, build(k) {
                 const [silver, yellow, black] = [0xc3c8cc, 0xe3b52c, 0x1f2022];
                 k.metal = true;
                 k.body([silver, silver, silver, yellow, silver, silver, silver], [[0.1, -0.12, 0.42, 0.4], [0.8, -0.06, 0.58, 0.58], [2.4, 0, 0.72, 0.78], [4.6, 0, 0.76, 0.84], [5.2, 0, 0.76, 0.84],
@@ -3951,7 +4212,7 @@
                 k.wing(silver, [[0.3, 0.3, 8.6, 9.95], [1.95, 0.55, 9.9, 10.8], [2.1, 0.57, 10.2, 10.85]]);
                 k.fin([silver, black, yellow], [[0.4, 0, 7.4, 10.1], [1.5, 0, 9, 10.8], [1.8, 0, 9.3, 10.95], [2.55, 0, 10.05, 11.3]]);
             } },
-            f100: { era: 'Cold War', name: 'F-100 Super Sabre', build(k) {
+            f100: { era: 'Cold War', name: 'F-100 Super Sabre', speed: 3.8, roll: 170, build(k) {
                 const [olive, tan, green, pale] = [0x4f5a3a, 0x8a7350, 0x35452f, 0xb9b9ae];
                 k.body([olive, tan, olive, green, tan, olive, green], [[0, -0.15, 0.56, 0.24], [0.7, -0.12, 0.68, 0.4], [3, 0, 0.78, 0.72], [5.6, 0.02, 0.84, 0.86],
                     [8.5, 0.02, 0.84, 0.84], [10.8, 0.04, 0.76, 0.74], [12.6, 0.06, 0.64, 0.64], [13.6, 0.06, 0.58, 0.58]], { b: pale, front: 0x17181a });
@@ -3963,7 +4224,7 @@
                 k.wing([olive, tan], [[0.5, -0.35, 10.9, 13.1], [2.6, -0.35, 13, 14.3], [2.8, -0.35, 13.4, 14.35]], { b: pale, t: 0.05 });
                 k.fin([tan, olive, green], [[0.6, 0, 9.6, 13.3], [1.3, 0, 10.9, 13.7], [2.8, 0, 12.5, 14.4], [3.1, 0, 13, 14.5]], { t: 0.05 });
             } },
-            draken: { era: 'Cold War', name: 'Saab J35 Draken', build(k) {
+            draken: { era: 'Cold War', name: 'Saab J35 Draken', speed: 4.7, roll: 210, build(k) {
                 const [green, dark, pale] = [0x4b5f3e, 0x34472f, 0x93a0a4];
                 k.body([0x22262a, green, dark, green, dark, green], [[0, 0, 0.04, 0.04], [1.6, 0, 0.36, 0.36], [4, 0.04, 0.56, 0.6], [7.5, 0.05, 0.66, 0.72],
                     [11, 0.05, 0.64, 0.66], [13.4, 0.05, 0.56, 0.56], [14.2, 0.05, 0.5, 0.5]], { b: pale });
@@ -3975,7 +4236,7 @@
                 k.jet(0, 0.05, 14.7, 0.5);
                 k.fin([dark, green, dark], [[0.6, 0, 8.8, 14], [1.3, 0, 10.9, 14.3], [2.6, 0, 12.9, 14.9], [2.75, 0, 13.3, 14.9]], { t: 0.045 });
             } },
-            mig21: { era: 'Cold War', name: 'MiG-21', build(k) {
+            mig21: { era: 'Cold War', name: 'MiG-21', speed: 4.8, roll: 190, build(k) {
                 const [silver, green, red] = [0xb4babe, 0x3f6a4c, 0xb52a2a];
                 k.metal = true;
                 k.body(green, [[0, 0, 0.03, 0.03], [1.1, 0, 0.27, 0.27]]);
@@ -3990,7 +4251,7 @@
                 k.fin([silver, silver, green], [[0.5, 0, 8.7, 12.7], [1.1, 0, 10, 13], [2.3, 0, 11.6, 13.6], [2.7, 0, 12.1, 13.7]], { t: 0.05 });
                 k.fin(silver, [[-1.05, 0, 10.9, 12], [-0.5, 0, 9.8, 12.2]], { t: 0.04 });
             } },
-            f4: { era: 'Cold War', name: 'F-4 Phantom II', build(k) {
+            f4: { era: 'Cold War', name: 'F-4 Phantom II', speed: 5, roll: 150, build(k) {
                 const [grey, white, black, yellow] = [0x8d9499, 0xd4d7d6, 0x222428, 0xd9ab2a];
                 k.body([black, grey, grey, grey, grey, grey, 0x6b6f73], [[0, -0.28, 0.06, 0.06], [1.4, -0.14, 0.42, 0.42], [3.4, 0, 0.58, 0.66], [6, 0.08, 0.66, 0.84],
                     [9, 0.1, 0.7, 0.84], [12.5, 0.12, 0.66, 0.72], [15.4, 0.3, 0.5, 0.5], [17.9, 0.5, 0.1, 0.16]], { b: white });
@@ -4003,7 +4264,7 @@
                 k.wing([grey, grey], [[0.3, 0.45, 15, 17.4], [2.5, -0.5, 17.2, 18.4], [2.7, -0.58, 17.6, 18.5]], { b: white, t: 0.05 });
                 k.fin([grey, black, yellow], [[0.5, 0, 12.6, 17.7], [1.2, 0, 14.6, 17.9], [2.4, 0, 16.3, 18.5], [2.75, 0, 16.9, 18.7]], { t: 0.05 });
             } },
-            f14: { era: 'Cold War', name: 'F-14 Tomcat', build(k) {
+            f14: { era: 'Cold War', name: 'F-14 Tomcat', speed: 5.1, roll: 150, build(k) {
                 const [grey, dark, pale, black] = [0x8b949b, 0x6b747b, 0xb9bfc2, 0x222428];
                 k.body([dark, grey, grey, grey, grey], [[0, -0.05, 0.05, 0.05], [1.6, 0, 0.42, 0.42], [4, 0.1, 0.62, 0.72], [7, 0.2, 0.66, 0.78], [10, 0.2, 0.7, 0.5], [14, 0.1, 0.7, 0.2]], { b: pale });
                 k.body(grey, [[9.5, 0.05, 1.5, 0.24], [14, 0.02, 1.4, 0.18], [17.4, 0, 1, 0.08]], { sq: 5, b: pale });
@@ -4018,7 +4279,7 @@
                 k.fin([grey, black, black], [[0.35, 1.5, 13.3, 16.9], [1.5, 1.6, 14.8, 17.2], [2.8, 1.72, 16.2, 17.8], [2.95, 1.74, 16.6, 17.8]], { pair: true, t: 0.045 });
             } },
 
-            f15: { era: 'Modern', name: 'F-15 Eagle', build(k) {
+            f15: { era: 'Modern', name: 'F-15 Eagle', speed: 5.2, roll: 190, build(k) {
                 const [grey, dark, pale] = [0x8796a3, 0x66747f, 0xa3b0ba];
                 k.body([dark, grey, grey, grey, grey, grey], [[0, -0.1, 0.05, 0.05], [1.7, 0, 0.44, 0.44], [4, 0.12, 0.62, 0.7], [7, 0.2, 0.66, 0.78], [11, 0.12, 0.9, 0.5], [15, 0.05, 0.8, 0.34], [17.6, 0, 0.5, 0.1]], { b: pale });
                 k.canopy([[2.7, 0.52, 0.28, 0.06], [3.7, 0.95, 0.42, 0.42], [5, 1.05, 0.44, 0.44], [7.2, 0.82, 0.24, 0.14]]);
@@ -4031,7 +4292,7 @@
                 k.wing([grey, dark], [[2.1, 0, 15.5, 18.6], [3.2, 0, 16.9, 19], [4.3, 0, 18.1, 19.4]], { b: pale, t: 0.045 });
                 k.fin([grey, dark, dark], [[0.15, 1.95, 13.8, 17.4], [1.8, 1.98, 15.7, 18], [3.3, 2, 17.3, 18.6], [3.45, 2, 17.5, 18.6]], { pair: true, t: 0.045 });
             } },
-            f16: { era: 'Modern', name: 'F-16 Fighting Falcon', build(k) {
+            f16: { era: 'Modern', name: 'F-16 Fighting Falcon', speed: 4.7, roll: 260, build(k) {
                 const [grey, dark, pale] = [0x7f8a92, 0x5d676f, 0xa9b1b6];
                 k.body([0x494f55, grey, dark, grey, grey, grey], [[0, 0.1, 0.05, 0.05], [1.5, 0.12, 0.36, 0.34], [3.6, 0.18, 0.5, 0.52], [6.5, 0.2, 0.66, 0.62], [10, 0.15, 0.7, 0.62], [12.8, 0.1, 0.62, 0.6], [13.8, 0.1, 0.54, 0.54]], { b: pale });
                 k.canopy([[2.3, 0.48, 0.24, 0.06], [3.3, 0.84, 0.38, 0.4], [4.4, 0.92, 0.4, 0.4], [6.2, 0.72, 0.24, 0.14]]);
@@ -4046,7 +4307,7 @@
                 k.fin([grey, dark, dark], [[0.6, 0, 9.9, 13.9], [1.1, 0, 11.2, 14], [3, 0, 13.1, 14.8], [3.35, 0, 13.5, 14.9]], { t: 0.05 });
                 k.fin(grey, [[-1.05, 0.72, 11.1, 12.3], [-0.3, 0.45, 10.6, 12.4]], { pair: true, t: 0.04 });
             } },
-            f18: { era: 'Modern', name: 'F/A-18 Hornet', build(k) {
+            f18: { era: 'Modern', name: 'F/A-18 Hornet', speed: 4.5, roll: 220, build(k) {
                 const [navy, gold, pale] = [0x22407c, 0xe6b422, 0x2c4b8a];       // Blue Angels
                 k.body([navy, navy, gold, navy, navy, navy], [[0, 0, 0.05, 0.05], [1.5, 0.04, 0.4, 0.4], [3.4, 0.12, 0.56, 0.62], [3.9, 0.14, 0.58, 0.66], [6.6, 0.22, 0.64, 0.74], [11, 0.1, 0.9, 0.5], [15, 0.05, 0.8, 0.34]], { b: pale });
                 k.canopy([[2.3, 0.5, 0.26, 0.06], [3.3, 0.9, 0.4, 0.42], [4.6, 1, 0.42, 0.42], [6.8, 0.84, 0.22, 0.14]]);
@@ -4058,7 +4319,7 @@
                 k.wing([navy, gold], [[1, 0, 14, 16.2], [2.9, -0.06, 15.6, 17], [3.4, -0.08, 16.1, 17.1]], { b: pale, t: 0.045 });
                 k.fin([navy, navy, gold], [[0.3, 0.95, 11.2, 14.1], [1.6, 1.4, 12.8, 14.7], [2.4, 1.68, 13.7, 15.1], [2.9, 1.85, 14.2, 15.3]], { pair: true, t: 0.05 });
             } },
-            mig29: { era: 'Modern', name: 'MiG-29', build(k) {
+            mig29: { era: 'Modern', name: 'MiG-29', speed: 5, roll: 210, build(k) {
                 const [grey, green, pale] = [0x8c9a94, 0x5f7566, 0xa9b5b4];
                 k.body([0xd0d2cc, grey, green, grey, green, grey], [[0, -0.15, 0.05, 0.05], [1.6, -0.02, 0.44, 0.44], [3.8, 0.12, 0.58, 0.64], [6.4, 0.24, 0.62, 0.72], [9.5, 0.2, 0.8, 0.46], [13, 0.1, 0.7, 0.3], [15.6, 0.05, 0.3, 0.1]], { b: pale });
                 k.canopy([[2.6, 0.48, 0.26, 0.06], [3.5, 0.86, 0.38, 0.4], [4.5, 0.94, 0.4, 0.4], [6.5, 0.84, 0.24, 0.14]]);
@@ -4070,7 +4331,7 @@
                 k.wing([green, grey], [[1.6, -0.02, 13.4, 16], [3.6, -0.06, 15.4, 17], [3.9, -0.07, 15.9, 17.1]], { b: pale, t: 0.045 });
                 k.fin([grey, green, grey], [[0.1, 1.6, 10, 14.9], [0.7, 1.66, 12, 15.1], [2.5, 1.85, 14.1, 16.2], [2.7, 1.87, 14.5, 16.3]], { pair: true, t: 0.045 });
             } },
-            su27: { era: 'Modern', name: 'Su-27 Flanker', build(k) {
+            su27: { era: 'Modern', name: 'Su-27 Flanker', speed: 5.1, roll: 200, build(k) {
                 const [blue, pale, deep] = [0x7fa3c0, 0xa6bccb, 0x54789a];
                 k.body([0xd6d8d4, blue, deep, blue, blue, deep, blue], [[0, -0.5, 0.05, 0.05], [2, -0.28, 0.52, 0.5], [4.6, 0.02, 0.7, 0.76], [7.4, 0.24, 0.74, 0.86], [11.5, 0.2, 0.95, 0.52], [16, 0.08, 0.7, 0.34], [18.4, 0, 0.34, 0.3], [21.9, 0, 0.14, 0.14]], { b: pale });
                 k.canopy([[3.4, 0.38, 0.3, 0.06], [4.5, 0.86, 0.46, 0.46], [5.7, 1, 0.48, 0.46], [8.2, 0.94, 0.28, 0.16]]);
@@ -4083,7 +4344,7 @@
                 k.wing([deep, blue], [[2, -0.15, 16.8, 20], [4.6, -0.15, 19, 20.9], [4.95, -0.15, 19.6, 21]], { b: pale, t: 0.045 });
                 k.fin([blue, deep, blue], [[0, 2.2, 14.6, 18.6], [1.2, 2.2, 15.9, 18.9], [3.4, 2.2, 18, 20], [3.6, 2.2, 18.3, 20]], { pair: true, t: 0.045 });
             } },
-            f35: { era: 'Modern', name: 'F-35 Lightning II', build(k) {
+            f35: { era: 'Modern', name: 'F-35 Lightning II', speed: 4.5, roll: 190, build(k) {
                 const [grey, dark, edge] = [0x6c7379, 0x555c62, 0x848b90];
                 k.body([edge, grey, grey, grey, dark, grey], [[0, -0.05, 0.06, 0.04], [1.5, 0, 0.5, 0.36], [3.6, 0.1, 0.82, 0.68], [6, 0.16, 0.95, 0.86], [9.5, 0.12, 1.05, 0.84], [12.3, 0.08, 0.86, 0.7], [13.6, 0.05, 0.66, 0.6]], { n: 6, b: dark });
                 k.canopy([[2.2, 0.42, 0.28, 0.06], [3.2, 0.82, 0.44, 0.38], [4.2, 0.95, 0.46, 0.38], [6, 0.94, 0.3, 0.16]]);
@@ -4214,6 +4475,85 @@
             setPlane(FIGHTERS[saved] ? saved : 'f22');
         }
 
+        // Every plane flies at its own speed (x50 units/s) and rolls at its own rate
+        // (degrees/s): the faster the real one, the faster here, though evened out.
+        // Since a turn is as quick at any speed, the slow ones also turn tighter.
+        // The defaults are in FIGHTERS; `tuning` holds the owner's changes, which
+        // lloyd.studio keeps and hands to every player (/api/canyon-planes).
+        const RAPTOR = { speed: 5, roll: 220 };
+        let tuning = {};
+        let replaySpeed = null;     // crawl used by the replay
+        function planeStats(key = CONFIG.plane) {
+            const { speed, roll } = FIGHTERS[key] || RAPTOR;
+            return { speed, roll, ...tuning[key] };
+        }
+        function planeSpeed() {
+            return replaySpeed ?? planeStats().speed;
+        }
+        function applyTuning() {
+            const { speed, roll } = planeStats();
+            FLIGHT.ROLL_RATE = THREE.MathUtils.degToRad(roll);
+            document.getElementById('plane-speed').value = speed;
+            document.getElementById('plane-speed-value').textContent = speed.toFixed(1);
+            document.getElementById('plane-roll').value = roll;
+            document.getElementById('plane-roll-value').textContent = roll;
+            document.getElementById('plane-default').disabled = !tuning[CONFIG.plane];
+        }
+
+        // Fetch the owner's numbers, and on the drafts site let the owner set them.
+        async function setupTuning() {
+            const { hostname, pathname } = location;
+            if (!/(^|\.)lloyd\.studio$/.test(hostname) || !pathname.startsWith('/apps/')) return;
+            const API = '/api/canyon-planes';
+            try {
+                const res = await fetch(API, { cache: 'no-store' });
+                if (res.ok) tuning = (await res.json()).planes || {};
+            } catch { /* offline: the defaults will do */ }
+            applyTuning();
+            if (hostname !== 'drafts.lloyd.studio') return;
+
+            const note = document.getElementById('plane-tuning-note');
+            const ends = { speed: document.getElementById('plane-speed'), roll: document.getElementById('plane-roll') };
+            document.getElementById('plane-tuning').hidden = false;
+            note.textContent = 'Changes are saved for every player.';
+            let queue = Promise.resolve();
+            const save = (plane) => {
+                const stats = tuning[plane] || null;
+                note.textContent = 'Saving\u2026';
+                // One at a time, so the last change is the one that stays.
+                queue = queue.then(async () => {
+                    try {
+                        const res = await fetch(API, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ plane, stats })
+                        });
+                        const answer = await res.json().catch(() => ({}));
+                        if (!res.ok) throw new Error(answer.error || `error ${res.status}`);
+                        note.textContent = 'Saved for every player.';
+                    } catch (e) {
+                        note.textContent = `Not saved: ${e.message}`;
+                    }
+                });
+            };
+            for (const input of Object.values(ends)) {
+                input.addEventListener('input', () => {
+                    tuning[CONFIG.plane] = { speed: Number(ends.speed.value), roll: Number(ends.roll.value) };
+                    applyTuning();
+                });
+                input.addEventListener('change', () => {
+                    save(CONFIG.plane);
+                    input.blur();   // or the flight keys would move the slider
+                });
+            }
+            document.getElementById('plane-default').addEventListener('click', (e) => {
+                delete tuning[CONFIG.plane];
+                applyTuning();
+                save(CONFIG.plane);
+                e.currentTarget.blur();
+            });
+        }
+
         let raptor = null;          // the F-22 model
         let raptorLength = 0;
         let propellers = [];        // spinning parts of the current plane
@@ -4238,7 +4578,9 @@
         // hits and how much room the autopilot gives it.
         function setPlane(key) {
             CONFIG.plane = key;
+            replaySpeed = null;
             document.getElementById('plane').value = key;
+            applyTuning();
 
             const old = [...aircraftGroup.children];
             aircraftGroup.clear();
@@ -4263,6 +4605,26 @@
                 fuselageRadius: Math.min(size.x, size.y) / 4
             };
             aircraftGroup.add(model);
+        }
+
+        // Fly somewhere else: new rock, new light off it, from the start.
+        function chooseCanyon(key) {
+            CONFIG.canyon = key;
+            document.getElementById('canyon-type').value = key;
+            try { localStorage.setItem('canyon-type', key); } catch { /* storage blocked */ }
+            columnCache = null;
+            createRockMaterial();
+            setupLighting();
+            restartGame();
+        }
+
+        function fillCanyonMenu() {
+            const menu = document.getElementById('canyon-type');
+            for (const key in TERRAINS) menu.add(new Option(TERRAINS[key].label, key));
+            let saved = null;
+            try { saved = localStorage.getItem('canyon-type'); } catch { /* storage blocked */ }
+            if (Object.hasOwn(TERRAINS, saved ?? '')) CONFIG.canyon = saved;
+            menu.value = CONFIG.canyon;
         }
 
         // The player's choice: remembered for the next visit. If the new plane does
@@ -4323,8 +4685,8 @@
             return geo;
         }
 
-        // Beyond the rim: how far back each extra row sits, out to a broad plateau.
-        const RIM_ROWS = [1.5, 5, 14, 40, 110, 260, 600];
+        // Extra rows of wall mesh behind the rim, at the terrain's rimRows.
+        const RIM_ROWS = 7;
 
         function createCanyonSegment(zPosition) {
             const segment = new THREE.Group();
@@ -4340,7 +4702,7 @@
                 const key = side < 0 ? 0 : 100;
                 let rimY = 0;
                 let rimOffset = 0;
-                const geo = buildGrid(resZ, resY + RIM_ROWS.length, side > 0, (iu, iv, out) => {
+                const geo = buildGrid(resZ, resY + RIM_ROWS, side > 0, (iu, iv, out) => {
                     const z = zAt(iu);
                     const center = canyonColumn(z).center;
                     if (iv === 0) {
@@ -4358,9 +4720,8 @@
                         out.b = THREE.MathUtils.clamp(
                             wallInfo.gully * 0.9 + 0.35 * (1 - smoothstep(0, 60, out.y)), 0, 1);
                     } else {
-                        const back = RIM_ROWS[iv - resY - 1];
-                        const roll = noise.fbm(z * 0.008 + key, back * 0.01, 3) * 22;
-                        out.y = rimY + Math.min(3, back * 0.3) + roll * Math.min(1, back / 200);
+                        const back = terrain().rimRows[iv - resY - 1];
+                        out.y = rimY + terrain().behind(z, back, key);
                         out.x = center + side * (rimOffset + back);
                         out.a = out.y;
                         out.b = 0;
@@ -4465,6 +4826,12 @@
                     choosePlane(planes[(planes.indexOf(CONFIG.plane) + 1) % planes.length]);
                 }
 
+                // C steps through the canyon types.
+                if (e.key.toLowerCase() === 'c' && !e.repeat && !e.ctrlKey && !e.metaKey) {
+                    const types = Object.keys(TERRAINS);
+                    chooseCanyon(types[(types.indexOf(CONFIG.canyon) + 1) % types.length]);
+                }
+
                 if (e.key === ' ') {
                     e.preventDefault();
                     shootBullet();
@@ -4513,6 +4880,10 @@
                 setAggression(e.target.value);
                 e.target.blur();    // or A/D/W/S would pick options, not fly
             });
+            document.getElementById('canyon-type').addEventListener('change', (e) => {
+                chooseCanyon(e.target.value);
+                e.target.blur();
+            });
             document.getElementById('plane').addEventListener('change', (e) => {
                 choosePlane(e.target.value);
                 e.target.blur();    // or the flight keys would pick planes
@@ -4523,10 +4894,6 @@
             // Value display updates
             document.getElementById('canyon-lod').addEventListener('input', (e) => {
                 document.getElementById('lod-value').textContent = e.target.value;
-            });
-
-            document.getElementById('flight-speed').addEventListener('input', (e) => {
-                document.getElementById('speed-value').textContent = e.target.value;
             });
 
             document.getElementById('replay-backtrack').addEventListener('input', (e) => {
@@ -4710,7 +5077,6 @@
         function applySettings() {
             CONFIG.timeOfDay = document.getElementById('time-of-day').value;
             CONFIG.lodLevel = parseInt(document.getElementById('canyon-lod').value);
-            CONFIG.flightSpeed = parseFloat(document.getElementById('flight-speed').value);
             setAutopilotMode(document.getElementById('autopilot-mode').value);
             setAggression(document.getElementById('aggression').value);
             CONFIG.visualDebugging = document.getElementById('visual-debugging').checked;
@@ -4741,6 +5107,7 @@
 
         function restartGame() {
             // Reset state
+            replaySpeed = null;
             score = 0;
             gameOver = false;
             playerZ = 0;
@@ -4832,12 +5199,10 @@
                 stateHistory.length = replayIndex + 1;
             }
 
-            // Enable visual debugging and set speed to 0.5x for replay
+            // Enable visual debugging and crawl, until the next restart or plane
             CONFIG.visualDebugging = true;
-            CONFIG.flightSpeed = 0.5;
+            replaySpeed = 0.5;
             document.getElementById('visual-debugging').checked = true;
-            document.getElementById('flight-speed').value = 0.5;
-            document.getElementById('speed-value').textContent = '0.5';
 
             // Regenerate visible canyon segments around current position
             regenerateCanyon();
@@ -4944,7 +5309,7 @@
 
         function updateAircraft(delta) {
             const pos = aircraft.position;
-            const requested = 50 * CONFIG.flightSpeed;      // units/sec
+            const requested = 50 * planeSpeed();      // units/sec
             const autopilot = CONFIG.autopilotMode !== 'off';
 
             updateAutopilotPath(flight.z);

@@ -298,6 +298,9 @@
         <div id="controls-panel" hidden>
             <h3>Settings</h3>
 
+            <label for="plane">Plane (or press F):</label>
+            <select id="plane"></select>
+
             <label>Time of Day:</label>
             <select id="time-of-day">
                 <option value="morning" selected>Morning (Fog)</option>
@@ -367,7 +370,7 @@
         <button id="tilt-btn" type="button" hidden>Steer by tilting</button>
 
         <div id="instructions">
-            <strong>Controls:</strong> W/S - Pitch | A/D - Roll | Space - Shoot | T - Autopilot | G - Aggressiveness | P - Pause
+            <strong>Controls:</strong> W/S - Pitch | A/D - Roll | Space - Shoot | T - Autopilot | G - Aggressiveness | F - Plane | P - Pause
         </div>
     </div>
 
@@ -1802,6 +1805,7 @@
             visibleSegments: 25,
             lodLevel: 12,
             flightSpeed: 5,
+            plane: 'f22',           // 'f22' or a key into FIGHTERS
             timeOfDay: 'morning',
             autopilotMode: 'beta',  // 'off', 'alpha', or 'beta'
             aggression: 'balanced', // key into AGGRESSION: how close to the walls it flies
@@ -1839,7 +1843,7 @@
         let betaDebugGreenLines = [];  // Green chosen lines (persistent)
         let betaDebugSphereBatches = [];  // Array of sphere batches (keep last 2 samples)
 
-        // Plane dimensions - will be calculated from F22 model
+        // Plane dimensions - set from the chosen model by setPlane
         let PLANE_DIMS = {
             wingspan: 8,      // Half-wingspan (from center to tip)
             length: 12,       // Nose to tail
@@ -2623,11 +2627,13 @@
         let hullEdges = null;       // the model's edges, to draw it with
 
         function createHull(model) {
+            HULL.length = 0;
+            hullRadius = 0;
             const seen = new Set();
             const edges = [];
             const [a, b, c, p] = [0, 1, 2, 3].map(() => new THREE.Vector3());
             model.traverse((child) => {
-                if (!child.isMesh) return;
+                if (!child.isMesh || child.userData.noHull) return;
                 const pos = child.geometry.getAttribute('position');
                 const index = child.geometry.getIndex();
                 const count = index ? index.count : pos.count;
@@ -3637,13 +3643,516 @@
             scene.add(transitionPathLine);
         }
 
+        // --- Fighters modelled in code ------------------------------------------
+        // Everything but the F-22 is built here from a few lofted parts, in the same
+        // flat-coloured low-poly style. Units are metres: x to the right wing, y up,
+        // z from the nose (0) back to the tail. buildFighter scales and centres it.
+        const FIGHTER_GLASS = new THREE.MeshStandardMaterial({
+            color: new THREE.Color(0.03, 0.035, 0.045), metalness: 0.9, roughness: 0.14, envMapIntensity: 1.1, flatShading: true });
+        const FIGHTER_GLOW = new THREE.MeshStandardMaterial({
+            color: 0xff9a3c, emissive: 0xff7a1e, emissiveIntensity: 3 });
+        const FIGHTER_DISC = new THREE.MeshBasicMaterial({
+            color: 0xd8d8d8, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false });
+
+        // Flat shapes for wing markings, drawn bottom to top: [colour, points, size].
+        const ring = (n, turn = 0) => Array.from({ length: n }, (_, i) => {
+            const a = (i + turn) / n * Math.PI * 2;
+            return [Math.sin(a), -Math.cos(a)];
+        });
+        const STAR = ring(10).map(([x, z], i) => i % 2 ? [x * 0.4, z * 0.4] : [x, z]);
+        const bar = (w, h) => [[-w, -h], [w, -h], [w, h], [-w, h]];
+        const MARKS = {
+            raf: [[0x23366f, ring(12), 1], [0xb5303a, ring(12), 0.42]],
+            japan: [[0xb3202a, ring(12), 1]],
+            usa: [[0x1f2c55, bar(1.95, 0.42), 1], [0xe8e8e4, bar(1.8, 0.28), 1], [0x1f2c55, ring(12), 1], [0xe8e8e4, STAR, 0.95]],
+            usaGrey: [[0x59616a, bar(1.95, 0.42), 1], [0x59616a, ring(12), 1], [0x99a1a8, STAR, 0.95]],
+            cross: [[0xe8e8e4, bar(1, 0.36), 1], [0xe8e8e4, bar(0.36, 1), 1], [0x1b1b1b, bar(1, 0.2), 1], [0x1b1b1b, bar(0.2, 1), 1]],
+            redStar: [[0xe8e8e4, STAR, 1.15], [0xc0222a, STAR, 0.95]],
+            sweden: [[0xe5b92e, ring(12), 1], [0x2a5a9c, ring(12), 0.8]]
+        };
+
+        function createFighterKit() {
+            const solid = { pos: [], col: [] };
+            const glass = { pos: [], col: [] };
+            const glow = { pos: [], col: [] };
+            const disc = { pos: [], col: [] };
+            const props = [];
+            const paint = new THREE.Color();
+            const pick = (c, i) => Array.isArray(c) ? c[i % c.length] : c;
+
+            // One triangle, wound so that it faces away from the point `inside`.
+            function tri(to, a, b, c, inside, color) {
+                const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                if (Math.hypot(...n) < 1e-7) return;
+                const out = n[0] * (a[0] - inside[0]) + n[1] * (a[1] - inside[1]) + n[2] * (a[2] - inside[2]);
+                to.pos.push(...a, ...(out < 0 ? c : b), ...(out < 0 ? b : c));
+                paint.set(color);
+                for (let i = 0; i < 3; i++) to.col.push(paint.r, paint.g, paint.b);
+            }
+            const middle = (pts) => [0, 1, 2].map((i) => pts.reduce((sum, p) => sum + p[i], 0) / pts.length);
+            // Skin a list of rings (same number of points each) and close both ends.
+            function skin(to, rings, color, front, back) {
+                for (let i = 0; i + 1 < rings.length; i++) {
+                    const [r, s] = [rings[i], rings[i + 1]];
+                    const inside = middle([...r, ...s]);
+                    r.forEach((p, k) => {
+                        const l = (k + 1) % r.length;
+                        const c = color(i, k);
+                        tri(to, p, r[l], s[k], inside, c);
+                        tri(to, r[l], s[l], s[k], inside, c);
+                    });
+                }
+                [[0, 1, front], [rings.length - 1, rings.length - 2, back]].forEach(([end, next, c]) => {
+                    const r = rings[end];
+                    const inside = middle(rings[next]);
+                    for (let k = 1; k + 1 < r.length; k++) tri(to, r[0], r[k], r[k + 1], inside, c);
+                });
+            }
+            const sides = (o) => o.pair ? [1, -1] : [1];
+
+            const kit = {
+                solid, glass, glow, disc, props,
+
+                // Fuselage, pod or canopy. Stations: [z, y, half width, half height].
+                // c: colour, or one per stretch. b: belly. front/back: end caps.
+                // sq above 2 makes the section boxier. pair mirrors it to both sides.
+                body(c, stations, o = {}) {
+                    const n = o.n || 8;
+                    const e = 2 / (o.sq || 2);
+                    const edge = Math.cos(Math.PI / n) ** e;
+                    const unit = Array.from({ length: n }, (_, k) => {
+                        const a = (k + 0.5) / n * Math.PI * 2;
+                        const round = (v) => Math.sign(v) * Math.abs(v) ** e / edge;
+                        return [round(Math.cos(a)), round(Math.sin(a))];
+                    });
+                    for (const side of sides(o)) {
+                        const rings = stations.map(([z, y, w, h]) =>
+                            unit.map(([u, v]) => [side * ((o.x || 0) + u * w), y + v * h, z]));
+                        skin(o.to || solid, rings, (i, k) => {
+                            const up = Math.sin((k + 1) / n * Math.PI * 2);
+                            if (up < -0.5 && o.b !== undefined) return o.b;
+                            if (up > 0.9 && o.top !== undefined) return pick(o.top, i);
+                            return pick(c, i);
+                        }, o.front ?? pick(c, 0), o.back ?? pick(c, stations.length - 2));
+                    }
+                },
+                canopy(stations, o = {}) {
+                    kit.body(0, stations, { n: 6, to: glass, ...o });
+                },
+
+                // Wings and tailplanes, both sides. Sections from root to tip:
+                // [x, y, leading edge z, trailing edge z]. t: thickness / chord.
+                wing(c, sections, o = {}) {
+                    for (const side of [1, -1]) kit.blade(c, sections, { ...o, side });
+                },
+                // Upright fin; sections from the bottom up: [y, x, leading z, trailing z].
+                fin(c, sections, o = {}) {
+                    for (const side of sides(o)) kit.blade(c, sections, { ...o, side, upright: true });
+                },
+                blade(c, sections, o) {
+                    const rings = sections.map(([s, q, le, te]) => {
+                        const chord = te - le;
+                        const t = chord * (o.t || 0.08) / 2;
+                        return [[0, 0], [0.25, t], [0.65, t], [1, 0], [0.65, -t], [0.25, -t]].map(([f, d]) =>
+                            o.upright ? [o.side * (q + d), s, le + f * chord] : [o.side * s, q + d, le + f * chord]);
+                    });
+                    skin(solid, rings, (i, k) => k >= 3 && !o.upright && o.b !== undefined ? pick(o.b, i) : pick(c, i),
+                        pick(c, 0), pick(c, sections.length - 2));
+                },
+                // A marking on the top and bottom of both wings, at x out along them.
+                // where: 'both', or 'left' for the US habit of top left, bottom right.
+                mark(kind, sections, x, r, o = {}) {
+                    const i = Math.max(1, sections.findIndex((s) => s[0] >= x));
+                    const [p, q] = [sections[i - 1], sections[i]];
+                    const f = (x - p[0]) / (q[0] - p[0]);
+                    const mix = (k) => p[k] + (q[k] - p[k]) * f;
+                    const slope = (q[1] - p[1]) / (q[0] - p[0]);
+                    const t = (mix(3) - mix(2)) * (o.t || 0.08) / 2;
+                    const z = mix(2) + (mix(3) - mix(2)) * 0.45;
+                    for (const side of [1, -1]) for (const face of [1, -1]) {
+                        if (o.where === 'left' && side !== -face) continue;
+                        MARKS[kind].forEach(([color, shape, size], layer) => {
+                            const lift = face * (t + 0.02 + layer * 0.015);
+                            const at = ([u, v]) => [side * (x + u * r * size), mix(1) + u * r * size * slope + lift, z + v * r * size];
+                            const hub = at([0, 0]);
+                            const under = [hub[0], hub[1] - face, hub[2]];
+                            shape.forEach((s, k) => tri(solid, hub, at(s), at(shape[(k + 1) % shape.length]), under, color));
+                        });
+                    }
+                },
+
+                // Propeller: spinner with its tip at z, blades, and the blurred disc.
+                prop(z, y, r, blades, c, o = {}) {
+                    const [w, l] = [o.w || 0.35, o.l || 0.7];
+                    kit.body(c, [[z, y, 0.04, 0.04], [z + l * 0.5, y, w * 0.72, w * 0.72], [z + l, y, w, w]], { x: o.x, pair: o.pair });
+                    for (const side of sides(o)) {
+                        const hub = [side * (o.x || 0), y, z + l * 0.6];
+                        const rim = ring(16).map(([u, v]) => [hub[0] + u * r, hub[1] + v * r, hub[2]]);
+                        rim.forEach((p, k) => tri(disc, hub, p, rim[(k + 1) % 16], [hub[0], hub[1], hub[2] + 1], 0xffffff));
+                        props.push({ hub, r, blades });
+                    }
+                },
+                // Jet pipe ending at z, with a hot core.
+                jet(x, y, z, r, o = {}) {
+                    const pair = x !== 0;
+                    kit.body(0x2c2d30, [[z - (o.l || 0.8), y, r * 1.08, r * 1.08], [z, y, r * 0.9, r * 0.9]], { x, pair });
+                    for (const side of pair ? [1, -1] : [1]) {
+                        const hub = [side * x, y, z + 0.02];
+                        const rim = ring(8, 0.5).map(([u, v]) => [hub[0] + u * r * 0.68, hub[1] + v * r * 0.68, hub[2]]);
+                        rim.forEach((p, k) => tri(glow, hub, p, rim[(k + 1) % 8], [hub[0], hub[1], hub[2] - 1], 0xffffff));
+                    }
+                }
+            };
+            return kit;
+        }
+
+        // Near-elliptical wing: n sections out to `span`, root chord c. `bias` is the
+        // share of the chord that lies ahead of the line z.
+        function roundWing(span, c, z, bias, y0, rise, from = 0.3) {
+            return [0, 0.3, 0.55, 0.75, 0.9, 0.975, 1].map((f) => {
+                const x = from + (span - from) * f;
+                const chord = Math.max(0.12, c * Math.sqrt(1 - f * f * 0.995));
+                return [x, y0 + rise * f, z - chord * bias, z + chord * (1 - bias)];
+            });
+        }
+
+        const FIGHTERS = {
+            spitfire: { era: 'World War II', name: 'Supermarine Spitfire', build(k) {
+                const [green, brown, sky] = [0x4b5a38, 0x6f5a3c, 0x9fb2b8];
+                k.prop(0, 0, 1.6, 4, 0x1e1e1e, { w: 0.38, l: 0.75 });
+                k.body([green, brown, green, green, brown, green, 0xb9c8c4, green], [[0.75, 0, 0.4, 0.42], [1.5, 0, 0.42, 0.52], [2.8, 0, 0.44, 0.56], [3.9, 0.02, 0.45, 0.6],
+                    [5, 0.06, 0.42, 0.56], [6.2, 0.1, 0.33, 0.42], [7.3, 0.14, 0.23, 0.3], [7.7, 0.15, 0.2, 0.26], [9.1, 0.2, 0.06, 0.12]], { b: sky });
+                k.canopy([[3.4, 0.55, 0.2, 0.05], [3.9, 0.66, 0.27, 0.27], [4.6, 0.66, 0.26, 0.26], [5.5, 0.5, 0.14, 0.08]]);
+                const w = roundWing(5.6, 2.5, 3.35, 0.36, -0.38, 0.62);
+                k.wing([green, brown, green, brown, green], w, { b: sky });
+                k.mark('raf', w, 3.9, 0.62);
+                k.body(sky, [[3.5, -0.62, 0.28, 0.12], [4.6, -0.62, 0.28, 0.14]], { x: 1.5, pair: true, sq: 4 });
+                k.wing(green, roundWing(1.6, 1.15, 8.3, 0.45, 0.28, 0, 0.05), { b: sky });
+                k.fin([brown, green, green], [[0.2, 0, 7.7, 9.3], [0.8, 0, 8.05, 9.5], [1.3, 0, 8.4, 9.4], [1.5, 0, 8.7, 9.15]]);
+            } },
+            bf109: { era: 'World War II', name: 'Messerschmitt Bf 109', build(k) {
+                const [grey, dark, pale, yellow] = [0x7d868a, 0x59636a, 0xa9b6bd, 0xe0a92a];
+                k.prop(0, 0, 1.5, 3, 0x2b3a2c, { w: 0.36, l: 0.7 });
+                k.body([yellow, grey, grey, dark, grey, grey], [[0.7, 0, 0.38, 0.4], [1.5, -0.03, 0.42, 0.52], [2.7, 0, 0.42, 0.56], [3.7, 0.03, 0.41, 0.58],
+                    [5, 0.08, 0.34, 0.46], [6.8, 0.14, 0.2, 0.3], [8.6, 0.2, 0.06, 0.14]], { b: pale, top: dark });
+                k.body(yellow, [[0.9, -0.5, 0.22, 0.14], [2, -0.55, 0.24, 0.16]], { sq: 4, front: 0x1a1a1a });
+                k.canopy([[3, 0.5, 0.2, 0.05], [3.35, 0.66, 0.25, 0.24], [4.3, 0.66, 0.25, 0.24], [5, 0.48, 0.16, 0.06]], { sq: 4 });
+                const w = [[0.3, -0.4, 2.35, 4.45], [2, -0.22, 2.5, 4.25], [4.1, 0, 2.7, 3.95], [4.7, 0.07, 2.8, 3.85], [4.95, 0.1, 3, 3.65]];
+                k.wing([grey, dark, yellow, yellow], w, { b: [pale, pale, yellow, yellow] });
+                k.mark('cross', w, 3.2, 0.55);
+                k.wing(grey, [[0.05, 0.62, 7.55, 8.55], [1.3, 0.62, 7.75, 8.5], [1.5, 0.62, 7.95, 8.4]], { b: pale });
+                k.fin([grey, yellow, yellow], [[0.2, 0, 7.5, 8.75], [0.9, 0, 7.85, 8.95], [1.35, 0, 8.15, 8.9], [1.45, 0, 8.3, 8.75]]);
+            } },
+            zero: { era: 'World War II', name: 'Mitsubishi A6M Zero', build(k) {
+                const [white, black] = [0xc9cbbd, 0x24272b];
+                k.prop(0, 0, 1.5, 3, 0x8b2f24, { w: 0.26, l: 0.6 });
+                k.body([black, black, white, white, white, white], [[0.5, 0, 0.5, 0.52], [0.85, 0, 0.58, 0.6], [1.9, 0, 0.58, 0.62], [3.4, 0.02, 0.5, 0.6],
+                    [5, 0.06, 0.38, 0.48], [7, 0.12, 0.2, 0.28], [9, 0.18, 0.04, 0.06]], { front: 0x3a3a3a });
+                k.canopy([[2.5, 0.5, 0.2, 0.05], [3, 0.72, 0.27, 0.27], [4.6, 0.72, 0.26, 0.25], [5.7, 0.42, 0.14, 0.06]]);
+                const w = [[0.3, -0.38, 1.95, 4.4], [2.4, -0.2, 2.05, 4.2], [4.6, 0.12, 2.3, 3.85], [5.6, 0.27, 2.5, 3.6], [6, 0.32, 2.8, 3.35]];
+                k.wing(white, w);
+                k.mark('japan', w, 4, 0.62);
+                k.wing(white, [[0.05, 0.25, 7.3, 8.6], [1.7, 0.25, 7.6, 8.45], [2.1, 0.25, 7.85, 8.3]]);
+                k.fin([white, 0xb3202a, white], [[0.15, 0, 6.9, 8.7], [0.9, 0, 7.5, 8.8], [1.15, 0, 7.7, 8.75], [1.5, 0, 8, 8.55]]);
+            } },
+            p38: { era: 'World War II', name: 'Lockheed P-38 Lightning', build(k) {
+                const [silver, dark, red] = [0xb4b9bd, 0x4a5240, 0xa83a30];
+                k.body([dark, silver, silver, silver], [[1.2, 0, 0.1, 0.1], [2, 0, 0.36, 0.36], [3.4, 0.02, 0.5, 0.55], [5.6, 0.05, 0.45, 0.5], [7.4, 0.1, 0.06, 0.08]], { top: [dark, dark, silver, silver] });
+                k.canopy([[3.1, 0.45, 0.2, 0.05], [3.8, 0.72, 0.32, 0.3], [4.8, 0.72, 0.32, 0.28], [6, 0.42, 0.14, 0.06]]);
+                k.prop(1.3, 0, 1.75, 3, red, { x: 2.45, pair: true, w: 0.36, l: 0.75 });
+                k.body([silver, silver, silver, 0x6c7276, silver, silver], [[2.05, 0, 0.4, 0.42], [3, -0.03, 0.42, 0.55], [4.8, 0, 0.4, 0.48], [6.4, 0.03, 0.4, 0.38],
+                    [7.4, 0.04, 0.38, 0.36], [9, 0.08, 0.2, 0.24], [11.2, 0.12, 0.08, 0.12]], { x: 2.45, pair: true, top: [dark, dark, silver, silver, silver, silver] });
+                const w = [[0.3, -0.1, 3.3, 6.1], [2.45, 0, 3.5, 5.9], [5.4, 0.28, 3.95, 5.55], [7.3, 0.47, 4.25, 5.3], [7.9, 0.53, 4.5, 5.1]];
+                k.wing(silver, w);
+                k.mark('usa', w, 5.3, 0.5, { where: 'left' });
+                k.wing(silver, [[0, 0.2, 10, 11.1], [2.45, 0.2, 10, 11.1], [3.2, 0.2, 10.15, 11]]);
+                k.fin([silver, silver, red, red], [[-0.75, 2.45, 10.3, 11], [-0.3, 2.45, 9.9, 11.3], [0.5, 2.45, 9.9, 11.35], [1, 2.45, 10.1, 11.2], [1.2, 2.45, 10.4, 10.9]], { pair: true });
+            } },
+            p47: { era: 'World War II', name: 'Republic P-47 Thunderbolt', build(k) {
+                const [olive, grey, red, white] = [0x50583e, 0x8f979a, 0xa83028, 0xd8d8d0];
+                k.prop(0, 0.05, 1.95, 4, 0x8f979a, { w: 0.22, l: 0.6 });
+                k.body([red, olive, olive, olive, olive, olive], [[0.5, 0, 0.62, 0.78], [0.95, 0, 0.72, 0.9], [2.2, 0, 0.72, 0.95], [4.2, 0, 0.64, 0.92],
+                    [6.3, 0.08, 0.5, 0.72], [8.4, 0.18, 0.3, 0.42], [10.6, 0.3, 0.06, 0.12]], { b: grey, front: 0x2a2a2a });
+                k.canopy([[3.4, 0.8, 0.25, 0.05], [3.9, 0.98, 0.34, 0.32], [4.8, 1, 0.34, 0.32], [5.9, 0.78, 0.15, 0.06]]);
+                const w = [[0.5, -0.45, 2.75, 5.7], [1.7, -0.3, 2.8, 5.6], [2, -0.27, 2.82, 5.57], [2.3, -0.23, 2.85, 5.54], [2.6, -0.2, 2.88, 5.5], [4.9, 0.1, 3.2, 5], [5.9, 0.24, 3.6, 4.7], [6.2, 0.28, 3.95, 4.45]];
+                k.wing([olive, white, 0x1e1e1e, white, olive, olive, olive], w, { b: [grey, white, 0x1e1e1e, white, grey] });
+                k.mark('usa', w, 4.2, 0.55, { where: 'left' });
+                k.wing(olive, [[0.1, 0.35, 8.7, 10.3], [1.9, 0.35, 9, 10.2], [2.45, 0.35, 9.35, 10]], { b: grey });
+                k.fin([olive, white, olive, olive], [[0.3, 0, 8.3, 10.6], [1, 0, 8.9, 10.9], [1.3, 0, 9.05, 10.95], [1.9, 0, 9.4, 10.85], [2.15, 0, 9.75, 10.6]]);
+            } },
+            corsair: { era: 'World War II', name: 'Vought F4U Corsair', build(k) {
+                const [navy, blue, pale] = [0x2c3f63, 0x3c5480, 0x8fa3b8];
+                k.prop(0, 0, 2, 3, 0xd0a52c, { w: 0.2, l: 0.6 });
+                k.body([0x1f2c48, navy, navy, navy, navy, navy], [[0.5, 0, 0.58, 0.58], [0.9, 0, 0.68, 0.68], [2.2, 0, 0.66, 0.7], [4.2, 0.02, 0.56, 0.7],
+                    [6, 0.06, 0.42, 0.54], [8, 0.12, 0.24, 0.32], [10, 0.18, 0.05, 0.08]], { b: pale, front: 0x2a2a2a });
+                k.canopy([[3.9, 0.62, 0.22, 0.05], [4.4, 0.82, 0.3, 0.3], [5.2, 0.82, 0.3, 0.28], [6.3, 0.52, 0.16, 0.06]]);
+                const w = [[0.4, -0.25, 2.5, 5.1], [1.2, -0.62, 2.5, 5.1], [2.1, -0.95, 2.5, 5.1], [4.4, -0.32, 2.75, 4.75], [5.7, 0.05, 3.05, 4.4], [6.2, 0.18, 3.4, 4.05]];
+                k.wing([navy, blue, blue, blue, navy], w, { b: pale });
+                k.mark('usa', w, 4.3, 0.55, { where: 'left' });
+                k.wing(blue, [[0.1, 0.3, 8, 9.5], [2, 0.3, 8.3, 9.35], [2.5, 0.3, 8.6, 9.2]], { b: pale });
+                k.fin([navy, blue, navy], [[0.2, 0, 7, 9.1], [0.9, 0, 7.6, 9.3], [1.6, 0, 8, 9.25], [1.85, 0, 8.3, 9]]);
+            } },
+            p51: { era: 'World War II', name: 'P-51 Mustang', build(k) {
+                const [silver, olive, red] = [0xbfc4c8, 0x3f4636, 0xb03028];
+                k.metal = true;
+                k.prop(0, 0, 1.7, 4, red, { w: 0.38, l: 0.8 });
+                k.body([red, silver, silver, silver, silver, silver, silver], [[0.8, 0, 0.4, 0.42], [1.5, 0, 0.42, 0.52], [2.8, 0, 0.44, 0.58], [4, 0, 0.44, 0.62],
+                    [5.3, 0.04, 0.4, 0.56], [7, 0.12, 0.26, 0.36], [8.4, 0.2, 0.14, 0.24], [9.5, 0.24, 0.05, 0.14]], { top: [red, olive, olive, silver, silver, silver, silver] });
+                k.body(silver, [[4, -0.66, 0.26, 0.2], [5, -0.68, 0.28, 0.28], [6.9, -0.25, 0.16, 0.16]], { sq: 3, front: 0x1a1a1a });
+                k.canopy([[3.2, 0.52, 0.2, 0.05], [3.8, 0.72, 0.27, 0.28], [4.6, 0.76, 0.27, 0.28], [5.8, 0.5, 0.12, 0.06]]);
+                const w = [[0.3, -0.42, 2.55, 5.15], [1.1, -0.34, 2.85, 5.05], [3.6, -0.1, 3.2, 4.75], [5.3, 0.08, 3.45, 4.5], [5.65, 0.11, 3.6, 4.4]];
+                k.wing([silver, silver, silver, red], w);
+                k.mark('usa', w, 3.5, 0.5, { where: 'left' });
+                k.wing(silver, [[0.05, 0.35, 7.9, 9.1], [1.8, 0.35, 8.2, 9], [2, 0.35, 8.35, 8.95]]);
+                k.fin([silver, silver, red], [[0.3, 0, 7.2, 9.5], [0.75, 0, 8.1, 9.65], [1.5, 0, 8.45, 9.5], [1.75, 0, 8.6, 9.4]]);
+            } },
+            me262: { era: 'World War II', name: 'Messerschmitt Me 262', build(k) {
+                const [green, dark, pale] = [0x5d6a4c, 0x414d3c, 0x9fb0b4];
+                k.body([pale, green, dark, green, dark, green], [[0, -0.1, 0.06, 0.06], [0.7, -0.06, 0.34, 0.34], [2.4, 0, 0.56, 0.58], [4.6, 0.02, 0.62, 0.66],
+                    [6.6, 0.1, 0.48, 0.54], [8.6, 0.24, 0.26, 0.34], [10.5, 0.4, 0.04, 0.08]], { b: pale, n: 8 });
+                k.canopy([[3.4, 0.56, 0.22, 0.05], [4, 0.78, 0.3, 0.3], [5, 0.78, 0.3, 0.28], [6.1, 0.52, 0.16, 0.06]]);
+                const w = [[0.4, -0.4, 3.5, 6], [2.1, -0.25, 3.95, 5.9], [4.6, 0.02, 4.75, 5.95], [5.9, 0.16, 5.15, 6], [6.25, 0.2, 5.45, 5.95]];
+                k.wing([green, dark, green, dark], w, { b: pale });
+                k.mark('cross', w, 4, 0.48);
+                k.body([dark, green, green, 0x55595c], [[2.9, -0.62, 0.34, 0.34], [3.4, -0.62, 0.44, 0.44], [4.8, -0.6, 0.46, 0.46], [6, -0.58, 0.38, 0.38], [6.7, -0.56, 0.26, 0.26]],
+                    { x: 2.1, pair: true, b: pale, front: 0x17181a });
+                k.jet(2.1, -0.56, 6.8, 0.26, { l: 0.3 });
+                k.wing(green, [[0.1, 0.9, 8.9, 10.1], [1.7, 0.9, 9.4, 10.2], [1.95, 0.9, 9.65, 10.15]], { b: pale });
+                k.fin([green, dark, green], [[0.35, 0, 8.2, 10.4], [0.9, 0, 8.9, 10.5], [1.9, 0, 9.5, 10.6], [2.1, 0, 9.75, 10.5]]);
+            } },
+
+            mig15: { era: 'Cold War', name: 'MiG-15', build(k) {
+                const [silver, red] = [0xb9bec2, 0xb52a2a];
+                k.metal = true;
+                k.body([red, silver, silver, silver, silver, silver], [[0, 0, 0.44, 0.46], [0.5, 0, 0.56, 0.58], [2, 0, 0.7, 0.74], [4.4, 0, 0.72, 0.78],
+                    [6, 0.04, 0.6, 0.66], [7.4, 0.08, 0.44, 0.48], [8.1, 0.1, 0.36, 0.38]], { front: 0x17181a });
+                k.canopy([[1.7, 0.6, 0.22, 0.05], [2.2, 0.84, 0.33, 0.33], [3.1, 0.84, 0.33, 0.3], [4.5, 0.66, 0.15, 0.08]]);
+                const w = [[0.4, 0.05, 2.8, 6], [1.8, 0, 3.8, 6.2], [3.6, -0.06, 5.1, 7.05], [4.8, -0.1, 5.95, 7.6], [5.05, -0.11, 6.4, 7.6]];
+                k.wing([silver, silver, silver, red], w);
+                k.mark('redStar', w, 3.6, 0.5);
+                k.fin(0x9da3a8, [[0, 2, 3.8, 6.35], [0.25, 2, 4, 6.3]], { pair: true, t: 0.02 });
+                k.jet(0, 0.1, 8.3, 0.34);
+                k.fin([silver, silver, red], [[0.4, 0, 5.6, 8.3], [1, 0, 6.8, 8.9], [2, 0, 7.9, 9.6], [2.6, 0, 8.6, 10]]);
+                k.wing(silver, [[0.02, 1.95, 7.75, 9.2], [1.6, 1.95, 9, 9.95], [1.75, 1.95, 9.3, 9.95]]);
+            } },
+            f86: { era: 'Cold War', name: 'F-86 Sabre', build(k) {
+                const [silver, yellow, black] = [0xc3c8cc, 0xe3b52c, 0x1f2022];
+                k.metal = true;
+                k.body([silver, silver, silver, yellow, silver, silver, silver], [[0.1, -0.12, 0.42, 0.4], [0.8, -0.06, 0.58, 0.58], [2.4, 0, 0.72, 0.78], [4.6, 0, 0.76, 0.84], [5.2, 0, 0.76, 0.84],
+                    [7.4, 0.04, 0.68, 0.72], [9.2, 0.08, 0.5, 0.52], [10.3, 0.1, 0.4, 0.42]], { front: 0x17181a });
+                k.body(silver, [[-0.15, 0.34, 0.1, 0.08], [0.8, 0.42, 0.4, 0.16]], { n: 6 });
+                k.canopy([[2, 0.62, 0.24, 0.06], [2.7, 0.9, 0.36, 0.34], [3.7, 0.94, 0.37, 0.34], [5.1, 0.76, 0.18, 0.08]]);
+                const w = [[0.5, -0.45, 3.5, 6.9], [2, -0.37, 4.6, 7.25], [3.9, -0.26, 6, 7.85], [4.3, -0.24, 6.3, 7.95], [5.4, -0.18, 7.1, 8.3], [5.65, -0.17, 7.5, 8.3]];
+                k.wing([silver, silver, yellow, silver, silver], w);
+                k.mark('usa', w, 2.95, 0.5, { where: 'left' });
+                k.jet(0, 0.1, 10.5, 0.38);
+                k.wing(silver, [[0.3, 0.3, 8.6, 9.95], [1.95, 0.55, 9.9, 10.8], [2.1, 0.57, 10.2, 10.85]]);
+                k.fin([silver, black, yellow], [[0.4, 0, 7.4, 10.1], [1.5, 0, 9, 10.8], [1.8, 0, 9.3, 10.95], [2.55, 0, 10.05, 11.3]]);
+            } },
+            f100: { era: 'Cold War', name: 'F-100 Super Sabre', build(k) {
+                const [olive, tan, green, pale] = [0x4f5a3a, 0x8a7350, 0x35452f, 0xb9b9ae];
+                k.body([olive, tan, olive, green, tan, olive, green], [[0, -0.15, 0.56, 0.24], [0.7, -0.12, 0.68, 0.4], [3, 0, 0.78, 0.72], [5.6, 0.02, 0.84, 0.86],
+                    [8.5, 0.02, 0.84, 0.84], [10.8, 0.04, 0.76, 0.74], [12.6, 0.06, 0.64, 0.64], [13.6, 0.06, 0.58, 0.58]], { b: pale, front: 0x17181a });
+                k.canopy([[2.9, 0.58, 0.28, 0.06], [3.8, 0.96, 0.38, 0.36], [4.8, 0.98, 0.38, 0.34], [6.6, 0.8, 0.2, 0.1]]);
+                const w = [[0.6, -0.4, 5.2, 10.1], [2.6, -0.4, 7.2, 10.5], [4.4, -0.4, 9, 11.4], [5.7, -0.4, 10.3, 12], [5.9, -0.4, 10.7, 12]];
+                k.wing([olive, tan, green], w, { b: pale, t: 0.055 });
+                k.mark('usa', w, 3.6, 0.55, { where: 'left', t: 0.055 });
+                k.jet(0, 0.06, 14, 0.55);
+                k.wing([olive, tan], [[0.5, -0.35, 10.9, 13.1], [2.6, -0.35, 13, 14.3], [2.8, -0.35, 13.4, 14.35]], { b: pale, t: 0.05 });
+                k.fin([tan, olive, green], [[0.6, 0, 9.6, 13.3], [1.3, 0, 10.9, 13.7], [2.8, 0, 12.5, 14.4], [3.1, 0, 13, 14.5]], { t: 0.05 });
+            } },
+            draken: { era: 'Cold War', name: 'Saab J35 Draken', build(k) {
+                const [green, dark, pale] = [0x4b5f3e, 0x34472f, 0x93a0a4];
+                k.body([0x22262a, green, dark, green, dark, green], [[0, 0, 0.04, 0.04], [1.6, 0, 0.36, 0.36], [4, 0.04, 0.56, 0.6], [7.5, 0.05, 0.66, 0.72],
+                    [11, 0.05, 0.64, 0.66], [13.4, 0.05, 0.56, 0.56], [14.2, 0.05, 0.5, 0.5]], { b: pale });
+                k.canopy([[2.6, 0.42, 0.22, 0.06], [3.4, 0.66, 0.32, 0.32], [4.4, 0.72, 0.32, 0.28], [6, 0.66, 0.16, 0.1]]);
+                k.body([green, dark], [[4.3, 0.05, 0.3, 0.36], [6.5, 0.05, 0.42, 0.34], [10, 0, 0.3, 0.16]], { x: 0.85, pair: true, sq: 3, b: pale, front: 0x17181a });
+                const w = [[0.6, 0, 4.9, 13.3], [1.2, 0, 5.6, 13.2], [2.5, 0, 9.3, 13.1], [4.4, 0, 11.7, 13.3], [4.7, 0, 12.3, 13.35]];
+                k.wing([green, dark, green], w, { b: pale, t: 0.045 });
+                k.mark('sweden', w, 3.1, 0.55, { t: 0.045 });
+                k.jet(0, 0.05, 14.7, 0.5);
+                k.fin([dark, green, dark], [[0.6, 0, 8.8, 14], [1.3, 0, 10.9, 14.3], [2.6, 0, 12.9, 14.9], [2.75, 0, 13.3, 14.9]], { t: 0.045 });
+            } },
+            mig21: { era: 'Cold War', name: 'MiG-21', build(k) {
+                const [silver, green, red] = [0xb4babe, 0x3f6a4c, 0xb52a2a];
+                k.metal = true;
+                k.body(green, [[0, 0, 0.03, 0.03], [1.1, 0, 0.27, 0.27]]);
+                k.body(silver, [[0.9, 0, 0.42, 0.42], [1.5, 0, 0.5, 0.5], [3.6, 0, 0.6, 0.64], [6.5, 0, 0.64, 0.7], [10, 0, 0.62, 0.66], [12.6, 0, 0.52, 0.54]], { front: 0x17181a });
+                k.canopy([[2.6, 0.5, 0.24, 0.06], [3.3, 0.72, 0.34, 0.34], [4.3, 0.76, 0.34, 0.3], [5, 0.72, 0.3, 0.24]]);
+                k.body(silver, [[4.9, 0.72, 0.3, 0.26], [7.5, 0.72, 0.24, 0.2], [10.5, 0.6, 0.1, 0.1]]);
+                const w = [[0.5, 0, 5, 10.5], [1.6, -0.03, 6.75, 10.45], [3.4, -0.08, 9.6, 10.5], [3.6, -0.09, 9.95, 10.5]];
+                k.wing(silver, w, { t: 0.045 });
+                k.mark('redStar', w, 2, 0.5, { t: 0.045 });
+                k.jet(0, 0, 13.1, 0.48);
+                k.wing(silver, [[0.5, 0, 10.9, 12.4], [1.8, 0, 12.5, 13.4], [1.95, 0, 12.8, 13.5]], { t: 0.05 });
+                k.fin([silver, silver, green], [[0.5, 0, 8.7, 12.7], [1.1, 0, 10, 13], [2.3, 0, 11.6, 13.6], [2.7, 0, 12.1, 13.7]], { t: 0.05 });
+                k.fin(silver, [[-1.05, 0, 10.9, 12], [-0.5, 0, 9.8, 12.2]], { t: 0.04 });
+            } },
+            f4: { era: 'Cold War', name: 'F-4 Phantom II', build(k) {
+                const [grey, white, black, yellow] = [0x8d9499, 0xd4d7d6, 0x222428, 0xd9ab2a];
+                k.body([black, grey, grey, grey, grey, grey, 0x6b6f73], [[0, -0.28, 0.06, 0.06], [1.4, -0.14, 0.42, 0.42], [3.4, 0, 0.58, 0.66], [6, 0.08, 0.66, 0.84],
+                    [9, 0.1, 0.7, 0.84], [12.5, 0.12, 0.66, 0.72], [15.4, 0.3, 0.5, 0.5], [17.9, 0.5, 0.1, 0.16]], { b: white });
+                k.canopy([[2.9, 0.5, 0.26, 0.06], [3.8, 0.9, 0.36, 0.34], [5.9, 1, 0.38, 0.34], [7.6, 0.84, 0.2, 0.12]]);
+                k.body(grey, [[5.6, 0.05, 0.3, 0.62], [7.5, 0, 0.5, 0.74], [11, -0.1, 0.56, 0.66], [13.6, -0.18, 0.46, 0.5]], { x: 0.95, pair: true, sq: 4, b: white, front: 0x17181a });
+                k.jet(0.72, -0.2, 14.3, 0.46);
+                const w = [[1, -0.5, 7.2, 12.9], [2.6, -0.5, 9, 13], [4.1, -0.5, 10.7, 13.1], [5.6, -0.16, 12.2, 13.8], [5.85, -0.1, 12.6, 13.9]];
+                k.wing(grey, w, { b: white, t: 0.05 });
+                k.mark('usa', w, 3.3, 0.6, { where: 'left', t: 0.05 });
+                k.wing([grey, grey], [[0.3, 0.45, 15, 17.4], [2.5, -0.5, 17.2, 18.4], [2.7, -0.58, 17.6, 18.5]], { b: white, t: 0.05 });
+                k.fin([grey, black, yellow], [[0.5, 0, 12.6, 17.7], [1.2, 0, 14.6, 17.9], [2.4, 0, 16.3, 18.5], [2.75, 0, 16.9, 18.7]], { t: 0.05 });
+            } },
+            f14: { era: 'Cold War', name: 'F-14 Tomcat', build(k) {
+                const [grey, dark, pale, black] = [0x8b949b, 0x6b747b, 0xb9bfc2, 0x222428];
+                k.body([dark, grey, grey, grey, grey], [[0, -0.05, 0.05, 0.05], [1.6, 0, 0.42, 0.42], [4, 0.1, 0.62, 0.72], [7, 0.2, 0.66, 0.78], [10, 0.2, 0.7, 0.5], [14, 0.1, 0.7, 0.2]], { b: pale });
+                k.body(grey, [[9.5, 0.05, 1.5, 0.24], [14, 0.02, 1.4, 0.18], [17.4, 0, 1, 0.08]], { sq: 5, b: pale });
+                k.canopy([[2.6, 0.5, 0.26, 0.06], [3.6, 0.95, 0.42, 0.42], [5.4, 1.05, 0.44, 0.42], [7.6, 0.86, 0.22, 0.14]]);
+                k.body(grey, [[6.2, -0.15, 0.52, 0.6], [8, -0.2, 0.56, 0.62], [12, -0.18, 0.58, 0.58], [16.4, -0.05, 0.54, 0.54]], { x: 1.55, pair: true, sq: 4, b: pale, front: 0x17181a });
+                k.jet(1.55, -0.05, 17.6, 0.5, { l: 1.3 });
+                k.wing(dark, [[0.6, 0.15, 5.9, 12.4], [1.4, 0.16, 7.4, 12.6], [2.8, 0.18, 9.3, 12.7]], { b: pale, t: 0.04 });
+                const w = [[2.4, 0.16, 9.2, 12.7], [4, 0.12, 10.4, 13.1], [6.9, 0.05, 12.7, 14.2], [7.3, 0.04, 13.3, 14.4]];
+                k.wing(grey, w, { b: pale, t: 0.06 });
+                k.mark('usa', w, 4.7, 0.62, { where: 'left', t: 0.06 });
+                k.wing(grey, [[1.9, -0.05, 14.3, 17.2], [4.1, -0.05, 16.9, 18.4], [4.35, -0.05, 17.4, 18.5]], { b: pale, t: 0.045 });
+                k.fin([grey, black, black], [[0.35, 1.5, 13.3, 16.9], [1.5, 1.6, 14.8, 17.2], [2.8, 1.72, 16.2, 17.8], [2.95, 1.74, 16.6, 17.8]], { pair: true, t: 0.045 });
+            } },
+
+            f15: { era: 'Modern', name: 'F-15 Eagle', build(k) {
+                const [grey, dark, pale] = [0x8796a3, 0x66747f, 0xa3b0ba];
+                k.body([dark, grey, grey, grey, grey, grey], [[0, -0.1, 0.05, 0.05], [1.7, 0, 0.44, 0.44], [4, 0.12, 0.62, 0.7], [7, 0.2, 0.66, 0.78], [11, 0.12, 0.9, 0.5], [15, 0.05, 0.8, 0.34], [17.6, 0, 0.5, 0.1]], { b: pale });
+                k.canopy([[2.7, 0.52, 0.28, 0.06], [3.7, 0.95, 0.42, 0.42], [5, 1.05, 0.44, 0.44], [7.2, 0.82, 0.24, 0.14]]);
+                k.body([grey, grey, dark, grey], [[5, 0.1, 0.4, 0.6], [6.6, 0, 0.5, 0.72], [11, -0.05, 0.62, 0.64], [14.5, -0.02, 0.6, 0.56], [17, 0, 0.52, 0.5]], { x: 1.15, pair: true, sq: 4, b: pale, front: 0x17181a });
+                k.jet(0.95, 0, 18.1, 0.5, { l: 1.2 });
+                const w = [[1.6, 0.35, 7, 13.9], [3, 0.33, 8.8, 13.9], [5.2, 0.28, 11.6, 13.9], [6.5, 0.25, 13.2, 14.9]];
+                k.wing([dark, grey, dark], w, { b: pale, t: 0.045 });
+                k.mark('usaGrey', w, 4.1, 0.65, { where: 'left', t: 0.045 });
+                k.body(grey, [[12.5, 0.05, 0.34, 0.28], [16, 0, 0.36, 0.24], [18, 0, 0.2, 0.08]], { x: 1.95, pair: true, sq: 4, b: pale });
+                k.wing([grey, dark], [[2.1, 0, 15.5, 18.6], [3.2, 0, 16.9, 19], [4.3, 0, 18.1, 19.4]], { b: pale, t: 0.045 });
+                k.fin([grey, dark, dark], [[0.15, 1.95, 13.8, 17.4], [1.8, 1.98, 15.7, 18], [3.3, 2, 17.3, 18.6], [3.45, 2, 17.5, 18.6]], { pair: true, t: 0.045 });
+            } },
+            f16: { era: 'Modern', name: 'F-16 Fighting Falcon', build(k) {
+                const [grey, dark, pale] = [0x7f8a92, 0x5d676f, 0xa9b1b6];
+                k.body([0x494f55, grey, dark, grey, grey, grey], [[0, 0.1, 0.05, 0.05], [1.5, 0.12, 0.36, 0.34], [3.6, 0.18, 0.5, 0.52], [6.5, 0.2, 0.66, 0.62], [10, 0.15, 0.7, 0.62], [12.8, 0.1, 0.62, 0.6], [13.8, 0.1, 0.54, 0.54]], { b: pale });
+                k.canopy([[2.3, 0.48, 0.24, 0.06], [3.3, 0.84, 0.38, 0.4], [4.4, 0.92, 0.4, 0.4], [6.2, 0.72, 0.24, 0.14]]);
+                k.body(grey, [[4, -0.52, 0.46, 0.3], [6, -0.45, 0.56, 0.42], [9.5, -0.25, 0.56, 0.42]], { b: pale, sq: 3, front: 0x17181a });
+                k.jet(0, 0.1, 14.8, 0.5, { l: 1.2 });
+                const w = [[0.4, 0.15, 3.7, 11.2], [0.95, 0.15, 6, 11.2], [1.4, 0.15, 7, 11.2], [4.55, 0.15, 9.8, 11.2], [4.7, 0.15, 9.9, 11.2]];
+                k.wing([grey, grey, dark, grey], w, { b: pale, t: 0.045 });
+                k.mark('usaGrey', w, 2.9, 0.5, { where: 'left', t: 0.045 });
+                k.body(0xd5d8d8, [[8.9, 0.15, 0.03, 0.03], [9.3, 0.15, 0.1, 0.1], [11.7, 0.15, 0.1, 0.1]], { x: 4.82, pair: true, n: 6 });
+                k.body(grey, [[10.8, 0.1, 0.4, 0.2], [14.2, 0.1, 0.36, 0.1]], { x: 0.72, pair: true, sq: 4, b: pale });
+                k.wing(grey, [[1, 0.08, 12.3, 14.5], [2.7, -0.08, 13.7, 14.8], [2.8, -0.09, 14, 14.8]], { b: pale, t: 0.05 });
+                k.fin([grey, dark, dark], [[0.6, 0, 9.9, 13.9], [1.1, 0, 11.2, 14], [3, 0, 13.1, 14.8], [3.35, 0, 13.5, 14.9]], { t: 0.05 });
+                k.fin(grey, [[-1.05, 0.72, 11.1, 12.3], [-0.3, 0.45, 10.6, 12.4]], { pair: true, t: 0.04 });
+            } },
+            f18: { era: 'Modern', name: 'F/A-18 Hornet', build(k) {
+                const [navy, gold, pale] = [0x22407c, 0xe6b422, 0x2c4b8a];       // Blue Angels
+                k.body([navy, navy, gold, navy, navy, navy], [[0, 0, 0.05, 0.05], [1.5, 0.04, 0.4, 0.4], [3.4, 0.12, 0.56, 0.62], [3.9, 0.14, 0.58, 0.66], [6.6, 0.22, 0.64, 0.74], [11, 0.1, 0.9, 0.5], [15, 0.05, 0.8, 0.34]], { b: pale });
+                k.canopy([[2.3, 0.5, 0.26, 0.06], [3.3, 0.9, 0.4, 0.42], [4.6, 1, 0.42, 0.42], [6.8, 0.84, 0.22, 0.14]]);
+                k.body(navy, [[7, -0.3, 0.42, 0.44], [9, -0.25, 0.52, 0.54], [13, -0.05, 0.54, 0.54], [15.4, 0, 0.5, 0.5]], { x: 0.95, pair: true, sq: 3, b: pale, front: 0x17181a });
+                k.jet(0.62, 0, 16.3, 0.45, { l: 1.2 });
+                const w = [[0.5, 0.3, 4.2, 12.3], [0.95, 0.3, 6, 12.4], [1.5, 0.3, 8.2, 12.5], [5.4, 0.2, 10.4, 12.4], [6.1, 0.18, 10.9, 12.5]];
+                k.wing([navy, navy, navy, gold], w, { b: pale, t: 0.045 });
+                k.mark('usa', w, 3.4, 0.55, { where: 'left', t: 0.045 });
+                k.wing([navy, gold], [[1, 0, 14, 16.2], [2.9, -0.06, 15.6, 17], [3.4, -0.08, 16.1, 17.1]], { b: pale, t: 0.045 });
+                k.fin([navy, navy, gold], [[0.3, 0.95, 11.2, 14.1], [1.6, 1.4, 12.8, 14.7], [2.4, 1.68, 13.7, 15.1], [2.9, 1.85, 14.2, 15.3]], { pair: true, t: 0.05 });
+            } },
+            mig29: { era: 'Modern', name: 'MiG-29', build(k) {
+                const [grey, green, pale] = [0x8c9a94, 0x5f7566, 0xa9b5b4];
+                k.body([0xd0d2cc, grey, green, grey, green, grey], [[0, -0.15, 0.05, 0.05], [1.6, -0.02, 0.44, 0.44], [3.8, 0.12, 0.58, 0.64], [6.4, 0.24, 0.62, 0.72], [9.5, 0.2, 0.8, 0.46], [13, 0.1, 0.7, 0.3], [15.6, 0.05, 0.3, 0.1]], { b: pale });
+                k.canopy([[2.6, 0.48, 0.26, 0.06], [3.5, 0.86, 0.38, 0.4], [4.5, 0.94, 0.4, 0.4], [6.5, 0.84, 0.24, 0.14]]);
+                k.body([grey, green, grey], [[6.3, -0.42, 0.44, 0.42], [8.5, -0.4, 0.54, 0.5], [12, -0.25, 0.54, 0.52], [15, -0.1, 0.5, 0.5]], { x: 1.15, pair: true, sq: 4, b: pale, front: 0x17181a });
+                k.jet(1.1, -0.1, 16.1, 0.48, { l: 1.2 });
+                const w = [[0.4, 0.18, 4.6, 12.3], [1, 0.18, 6, 12.3], [1.9, 0.16, 7.7, 12.3], [5, 0.05, 10.5, 12.3], [5.7, 0.03, 11.1, 12.3]];
+                k.wing([grey, green, grey, green], w, { b: pale, t: 0.045 });
+                k.mark('redStar', w, 3.5, 0.6, { t: 0.045 });
+                k.wing([green, grey], [[1.6, -0.02, 13.4, 16], [3.6, -0.06, 15.4, 17], [3.9, -0.07, 15.9, 17.1]], { b: pale, t: 0.045 });
+                k.fin([grey, green, grey], [[0.1, 1.6, 10, 14.9], [0.7, 1.66, 12, 15.1], [2.5, 1.85, 14.1, 16.2], [2.7, 1.87, 14.5, 16.3]], { pair: true, t: 0.045 });
+            } },
+            su27: { era: 'Modern', name: 'Su-27 Flanker', build(k) {
+                const [blue, pale, deep] = [0x7fa3c0, 0xa6bccb, 0x54789a];
+                k.body([0xd6d8d4, blue, deep, blue, blue, deep, blue], [[0, -0.5, 0.05, 0.05], [2, -0.28, 0.52, 0.5], [4.6, 0.02, 0.7, 0.76], [7.4, 0.24, 0.74, 0.86], [11.5, 0.2, 0.95, 0.52], [16, 0.08, 0.7, 0.34], [18.4, 0, 0.34, 0.3], [21.9, 0, 0.14, 0.14]], { b: pale });
+                k.canopy([[3.4, 0.38, 0.3, 0.06], [4.5, 0.86, 0.46, 0.46], [5.7, 1, 0.48, 0.46], [8.2, 0.94, 0.28, 0.16]]);
+                k.body([blue, deep, blue], [[8.2, -0.6, 0.5, 0.54], [10.5, -0.55, 0.62, 0.62], [15, -0.3, 0.64, 0.62], [18.4, -0.15, 0.58, 0.58]], { x: 1.4, pair: true, sq: 4, b: pale, front: 0x17181a });
+                k.jet(1.35, -0.15, 19.9, 0.56, { l: 1.6 });
+                const w = [[0.5, 0.18, 6, 15], [1.2, 0.18, 7.8, 15], [2.2, 0.16, 10, 15], [5.2, 0.1, 12.7, 15.1], [7.2, 0.06, 14.5, 15.9]];
+                k.wing([blue, blue, deep, blue], w, { b: pale, t: 0.04 });
+                k.mark('redStar', w, 4.6, 0.75, { t: 0.04 });
+                k.body(0xd6d8d4, [[13.2, 0.06, 0.03, 0.03], [13.8, 0.06, 0.12, 0.12], [16.6, 0.06, 0.12, 0.12]], { x: 7.3, pair: true, n: 6 });
+                k.wing([deep, blue], [[2, -0.15, 16.8, 20], [4.6, -0.15, 19, 20.9], [4.95, -0.15, 19.6, 21]], { b: pale, t: 0.045 });
+                k.fin([blue, deep, blue], [[0, 2.2, 14.6, 18.6], [1.2, 2.2, 15.9, 18.9], [3.4, 2.2, 18, 20], [3.6, 2.2, 18.3, 20]], { pair: true, t: 0.045 });
+            } },
+            f35: { era: 'Modern', name: 'F-35 Lightning II', build(k) {
+                const [grey, dark, edge] = [0x6c7379, 0x555c62, 0x848b90];
+                k.body([edge, grey, grey, grey, dark, grey], [[0, -0.05, 0.06, 0.04], [1.5, 0, 0.5, 0.36], [3.6, 0.1, 0.82, 0.68], [6, 0.16, 0.95, 0.86], [9.5, 0.12, 1.05, 0.84], [12.3, 0.08, 0.86, 0.7], [13.6, 0.05, 0.66, 0.6]], { n: 6, b: dark });
+                k.canopy([[2.2, 0.42, 0.28, 0.06], [3.2, 0.82, 0.44, 0.38], [4.2, 0.95, 0.46, 0.38], [6, 0.94, 0.3, 0.16]]);
+                k.body([edge, grey, dark], [[4.3, 0, 0.3, 0.56], [6, 0, 0.5, 0.66], [10, 0, 0.66, 0.5], [13.6, 0.05, 0.5, 0.2]], { x: 1.15, pair: true, sq: 4, b: dark, front: 0x17181a });
+                k.jet(0, 0.05, 14.5, 0.62, { l: 1 });
+                const w = [[1, 0.2, 5, 11.9], [1.8, 0.2, 6.6, 11.9], [4.9, 0.16, 9.4, 11.2], [5.35, 0.15, 10, 11]];
+                k.wing([grey, dark, edge], w, { b: dark, t: 0.05 });
+                k.mark('usaGrey', w, 3.5, 0.5, { where: 'left', t: 0.05 });
+                k.wing([dark, edge], [[1.4, 0.05, 12.3, 14.9], [3.2, 0.05, 13.9, 15.5], [3.45, 0.05, 14.3, 15.4]], { b: dark, t: 0.045 });
+                k.fin([dark, dark, edge], [[0.2, 1.45, 10.6, 13.5], [1, 1.75, 11.5, 13.9], [2.2, 2.2, 12.9, 14.5], [2.4, 2.28, 13.3, 14.5]], { pair: true, t: 0.045 });
+            } }
+        };
+
+        // Turn one entry of FIGHTERS into a model of the right size, nose along -Z.
+        // Sizes follow the real aircraft, halfway evened out: the F-22 is the yard-
+        // stick, and a fighter half as big is drawn about 0.7 times as big.
+        function buildFighter(def, raptorLength) {
+            const kit = createFighterKit();
+            def.build(kit);
+            const model = new THREE.Group();
+            const paint = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true,
+                metalness: kit.metal ? 0.6 : 0.25, roughness: kit.metal ? 0.4 : 0.55, envMapIntensity: kit.metal ? 0.9 : 0.55 });
+            const add = (part, material, shadow) => {
+                if (!part.pos.length) return;
+                const geometry = new THREE.BufferGeometry();
+                geometry.setAttribute('position', new THREE.Float32BufferAttribute(part.pos, 3));
+                geometry.setAttribute('color', new THREE.Float32BufferAttribute(part.col, 3));
+                geometry.computeVertexNormals();
+                const mesh = new THREE.Mesh(geometry, material);
+                mesh.castShadow = mesh.receiveShadow = shadow;
+                model.add(mesh);
+            };
+            add(kit.solid, paint, true);
+            add(kit.glass, FIGHTER_GLASS, true);
+            add(kit.glow, FIGHTER_GLOW, false);
+            add(kit.disc, FIGHTER_DISC, false);     // stands for the blades in the collision shape
+
+            const box = new THREE.Box3().setFromObject(model);
+            const size = box.getSize(new THREE.Vector3());
+            const real = Math.max(size.x, size.z);
+            const scale = raptorLength / 18.9 * Math.sqrt(18.9 / real);
+
+            const propellers = kit.props.map(({ hub, r, blades }) => {
+                const spinner = new THREE.Group();
+                spinner.position.set(...hub);
+                for (let i = 0; i < blades; i++) {
+                    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.2, r * 0.98, 0.05).translate(0, r * 0.49, 0), paint);
+                    const shade = new THREE.Color(0x26282a);
+                    blade.geometry.setAttribute('color', new THREE.Float32BufferAttribute(
+                        Array.from({ length: 24 }, () => shade.toArray()).flat(), 3));
+                    blade.rotation.z = i / blades * Math.PI * 2;
+                    blade.userData.noHull = true;
+                    spinner.add(blade);
+                }
+                model.add(spinner);
+                return spinner;
+            });
+            model.scale.setScalar(scale);
+            model.position.z = -scale * (box.min.z + box.max.z) / 2;
+            return { model, propellers };
+        }
+
         async function createAircraft() {
             aircraftGroup = new THREE.Group();
 
             // The F22 is hard-coded into this HTML file: its glTF (with the binary
             // buffer inlined as a data URI) lives in the <script id="f22-model-data">
             // block below. It therefore always loads with no external asset files
-            // and no web server, and is the one and only aircraft (no fallback).
+            // and no web server. The other planes are built in code, see FIGHTERS.
             const loader = new GLTFLoader();
             const modelJSON = document.getElementById('f22-model-data').textContent;
             const gltf = await new Promise((resolve, reject) => {
@@ -3692,49 +4201,77 @@
             // Scale and orient the model so the nose points along -Z.
             model.scale.set(4, 4, 4);
             model.rotation.y = -Math.PI / 2;
-            aircraftGroup.add(model);
-
-            aircraftGroup.updateMatrixWorld(true);
-            createHull(model);
-
-            // Overall size, for the autopilot's clearances.
-            let minX = Infinity, maxX = -Infinity;
-            let minY = Infinity, maxY = -Infinity;
-            let minZ = Infinity, maxZ = -Infinity;
-            model.traverse((child) => {
-                if (child.isMesh && child.geometry) {
-                    const positionAttribute = child.geometry.getAttribute('position');
-                    if (positionAttribute) {
-                        const vertex = new THREE.Vector3();
-                        for (let i = 0; i < positionAttribute.count; i++) {
-                            vertex.fromBufferAttribute(positionAttribute, i);
-                            vertex.applyMatrix4(child.matrixWorld);
-                            minX = Math.min(minX, vertex.x); maxX = Math.max(maxX, vertex.x);
-                            minY = Math.min(minY, vertex.y); maxY = Math.max(maxY, vertex.y);
-                            minZ = Math.min(minZ, vertex.z); maxZ = Math.max(maxZ, vertex.z);
-                        }
-                    }
-                }
-            });
-
-            const sizeX = maxX - minX;
-            const sizeY = maxY - minY;
-            const sizeZ = maxZ - minZ;
-            PLANE_DIMS = {
-                wingspan: sizeX / 2,
-                length: sizeZ,
-                height: sizeY,
-                fuselageRadius: Math.min(sizeX, sizeY) / 4
-            };
-            console.log('✅ F22 model loaded (embedded).',
-                'halfWingspan=' + PLANE_DIMS.wingspan.toFixed(2),
-                'length=' + PLANE_DIMS.length.toFixed(2),
-                'height=' + PLANE_DIMS.height.toFixed(2),
-                'fuselageRadius=' + PLANE_DIMS.fuselageRadius.toFixed(2));
+            raptor = model;
+            raptorLength = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).z;
 
             aircraftGroup.position.set(0, 25, 0);
             aircraft = aircraftGroup;
             scene.add(aircraftGroup);
+
+            fillPlaneMenu();
+            let saved = null;
+            try { saved = localStorage.getItem('canyon-plane'); } catch { /* storage blocked */ }
+            setPlane(FIGHTERS[saved] ? saved : 'f22');
+        }
+
+        let raptor = null;          // the F-22 model
+        let raptorLength = 0;
+        let propellers = [];        // spinning parts of the current plane
+        const planeKeys = () => [...document.getElementById('plane').options].map((o) => o.value);
+
+        // The plane menu, grouped by era, oldest first.
+        function fillPlaneMenu() {
+            const menu = document.getElementById('plane');
+            const groups = {};
+            const add = (era, key, name) => {
+                if (!groups[era]) {
+                    groups[era] = menu.appendChild(document.createElement('optgroup'));
+                    groups[era].label = era;
+                }
+                groups[era].appendChild(new Option(name, key));
+            };
+            for (const key in FIGHTERS) add(FIGHTERS[key].era, key, FIGHTERS[key].name);
+            add('Modern', 'f22', 'F-22 Raptor');
+        }
+
+        // Put another plane on the same flight path. Its own shape decides what it
+        // hits and how much room the autopilot gives it.
+        function setPlane(key) {
+            CONFIG.plane = key;
+            document.getElementById('plane').value = key;
+
+            const old = [...aircraftGroup.children];
+            aircraftGroup.clear();
+            old.forEach((part) => part !== raptor && part.traverse((child) => {
+                if (child.geometry) child.geometry.dispose();
+            }));
+            debugCollisionBox = null;
+
+            const built = key === 'f22' ? { model: raptor, propellers: [] } : buildFighter(FIGHTERS[key], raptorLength);
+            propellers = built.propellers;
+
+            // Measure in the plane's own frame, whatever it is doing right now.
+            const { model } = built;
+            model.removeFromParent();
+            model.updateMatrixWorld(true);
+            createHull(model);
+            const size = new THREE.Box3().setFromPoints(HULL).getSize(new THREE.Vector3());
+            PLANE_DIMS = {
+                wingspan: size.x / 2,
+                length: size.z,
+                height: size.y,
+                fuselageRadius: Math.min(size.x, size.y) / 4
+            };
+            aircraftGroup.add(model);
+        }
+
+        // The player's choice: remembered for the next visit. If the new plane does
+        // not fit where the old one was, or the old one is wrecked, start afresh.
+        function choosePlane(key) {
+            setPlane(key);
+            try { localStorage.setItem('canyon-plane', key); } catch { /* storage blocked */ }
+            replanAutopilotPath(true);
+            if (gameOver || findContact(flight) >= 0) restartGame();
         }
 
         // Build a grid mesh from sample(iu, iv, out). iu also runs one row past each
@@ -3922,6 +4459,12 @@
                     setAggression(levels[(levels.indexOf(CONFIG.aggression) + 1) % levels.length]);
                 }
 
+                // F steps through the planes.
+                if (e.key.toLowerCase() === 'f' && !e.repeat && !e.ctrlKey && !e.metaKey) {
+                    const planes = planeKeys();
+                    choosePlane(planes[(planes.indexOf(CONFIG.plane) + 1) % planes.length]);
+                }
+
                 if (e.key === ' ') {
                     e.preventDefault();
                     shootBullet();
@@ -3969,6 +4512,10 @@
             document.getElementById('aggression').addEventListener('change', (e) => {
                 setAggression(e.target.value);
                 e.target.blur();    // or A/D/W/S would pick options, not fly
+            });
+            document.getElementById('plane').addEventListener('change', (e) => {
+                choosePlane(e.target.value);
+                e.target.blur();    // or the flight keys would pick planes
             });
             document.getElementById('restart-btn').addEventListener('click', restartGame);
             document.getElementById('replay-btn').addEventListener('click', replayGame);
@@ -4535,6 +5082,7 @@
 
             if (!gameOver && !paused) {
                 updateAircraft(delta);
+                propellers.forEach((p) => { p.rotation.z -= delta * 23; });
                 updateFlightReadout();
                 updateCanyon();
                 updateBullets(delta);

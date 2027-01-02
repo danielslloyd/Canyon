@@ -4767,11 +4767,9 @@
         const US = [[0x1f2c55, usBars(1.889, 0.333)], [0xe8e8e4, usBars(1.778, 0.222)], [0x1f2c55, 1], [0xe8e8e4, star(0.889)]];
         const MARKS = {
             raf: [[0x23366f, 1], [0xb5303a, 0.42]],
-            japan: [[0xb3202a, 1]],
             usa: US,
             usaJet: [...US.slice(0, 2), [0xb02a30, usBars(1.778, 0.074)], ...US.slice(2)],
             usaGrey: [[0x59616a, usBars(1.889, 0.333)], [0x99a1a8, usBars(1.778, 0.222)], [0x59616a, 1], [0x99a1a8, star(0.889)]],
-            cross: [[0xe8e8e4, bar(1, 0.36)], [0xe8e8e4, bar(0.36, 1)], [0x1b1b1b, bar(1, 0.2)], [0x1b1b1b, bar(0.2, 1)]],
             redStar: [[0xe8e8e4, star(1.15)], [0xc0222a, star(0.95)]],
             sweden: [[0xe5b92e, 1], [0x2a5a9c, 0.8]]
         };
@@ -5058,31 +5056,6 @@
                 k.wing(green, roundWing(1.6, 1.15, 8.3, 0.45, 0.28, 0, 0.05), { b: sky });
                 k.fin([brown, green, green], [[0.2, 0, 7.7, 9.3], [0.8, 0, 8.05, 9.5], [1.3, 0, 8.4, 9.4], [1.5, 0, 8.7, 9.15]]);
             } },
-            bf109: { era: 'World War II', name: 'Messerschmitt Bf 109', size: [8.95, 9.92], speed: 3.5, roll: 180, build(k) {
-                const [grey, dark, pale, yellow] = [0x7d868a, 0x59636a, 0xa9b6bd, 0xe0a92a];
-                k.prop(0, 0, 1.5, 3, 0x2b3a2c, { w: 0.36, l: 0.7 });
-                k.body([yellow, grey, grey, dark, grey, grey], [[0.7, 0, 0.38, 0.4], [1.5, -0.03, 0.42, 0.52], [2.7, 0, 0.42, 0.56], [3.7, 0.03, 0.41, 0.58],
-                    [5, 0.08, 0.34, 0.46], [6.8, 0.14, 0.2, 0.3], [8.6, 0.2, 0.06, 0.14]], { b: pale, top: dark });
-                k.body(yellow, [[0.9, -0.5, 0.22, 0.14], [2, -0.55, 0.24, 0.16]], { sq: 4, front: 0x1a1a1a });
-                k.canopy([[3, 0.5, 0.2, 0.05], [3.35, 0.66, 0.25, 0.24], [4.3, 0.66, 0.25, 0.24], [5, 0.48, 0.16, 0.06]], { sq: 4 });
-                const w = [[0.3, -0.4, 2.35, 4.45], [2, -0.22, 2.5, 4.25], [4.1, 0, 2.7, 3.95], [4.7, 0.07, 2.8, 3.85], [4.95, 0.1, 3, 3.65]];
-                k.wing([grey, dark, yellow, yellow], w, { b: [pale, pale, yellow, yellow] });
-                k.mark('cross', w, 3.2, 0.55);
-                k.wing(grey, [[0.05, 0.62, 7.55, 8.55], [1.3, 0.62, 7.75, 8.5], [1.5, 0.62, 7.95, 8.4]], { b: pale });
-                k.fin([grey, yellow, yellow], [[0.2, 0, 7.5, 8.75], [0.9, 0, 7.85, 8.95], [1.35, 0, 8.15, 8.9], [1.45, 0, 8.3, 8.75]]);
-            } },
-            zero: { era: 'World War II', name: 'Mitsubishi A6M Zero', size: [9.06, 12], speed: 3.2, roll: 200, build(k) {
-                const [white, black] = [0xc9cbbd, 0x24272b];
-                k.prop(0, 0, 1.5, 3, 0x8b2f24, { w: 0.26, l: 0.6 });
-                k.body([black, black, white, white, white, white], [[0.5, 0, 0.5, 0.52], [0.85, 0, 0.58, 0.6], [1.9, 0, 0.58, 0.62], [3.4, 0.02, 0.5, 0.6],
-                    [5, 0.06, 0.38, 0.48], [7, 0.12, 0.2, 0.28], [9, 0.18, 0.04, 0.06]], { front: 0x3a3a3a });
-                k.canopy([[2.5, 0.5, 0.2, 0.05], [3, 0.72, 0.27, 0.27], [4.6, 0.72, 0.26, 0.25], [5.7, 0.42, 0.14, 0.06]]);
-                const w = [[0.3, -0.38, 1.95, 4.4], [2.4, -0.2, 2.05, 4.2], [4.6, 0.12, 2.3, 3.85], [5.6, 0.27, 2.5, 3.6], [6, 0.32, 2.8, 3.35]];
-                k.wing(white, w);
-                k.mark('japan', w, 4, 0.62);
-                k.wing(white, [[0.05, 0.25, 7.3, 8.6], [1.7, 0.25, 7.6, 8.45], [2.1, 0.25, 7.85, 8.3]]);
-                k.fin([white, 0xb3202a, white], [[0.15, 0, 6.9, 8.7], [0.9, 0, 7.5, 8.8], [1.15, 0, 7.7, 8.75], [1.5, 0, 8, 8.55]]);
-            } },
             p38: { era: 'World War II', name: 'Lockheed P-38 Lightning', size: [11.53, 15.85], speed: 3.5, roll: 150, build(k) {
                 const [silver, dark, red] = [0xb4b9bd, 0x4a5240, 0xa83a30];
                 k.body([dark, silver, silver, silver], [[1.2, 0, 0.1, 0.1], [2, 0, 0.36, 0.36], [3.4, 0.02, 0.5, 0.55], [5.6, 0.05, 0.45, 0.5], [7.4, 0.1, 0.06, 0.08]], { top: [dark, dark, silver, silver] });
@@ -5133,20 +5106,6 @@
                 k.mark('usa', w, 3.5, 0.5, { where: 'left' });
                 k.wing(silver, [[0.05, 0.35, 7.9, 9.1], [1.8, 0.35, 8.2, 9], [2, 0.35, 8.35, 8.95]]);
                 k.fin([silver, silver, red], [[0.3, 0, 7.2, 9.5], [0.75, 0, 8.1, 9.65], [1.5, 0, 8.45, 9.5], [1.75, 0, 8.6, 9.4]]);
-            } },
-            me262: { era: 'World War II', name: 'Messerschmitt Me 262', size: [10.6, 12.6], speed: 3.9, roll: 165, build(k) {
-                const [green, dark, pale] = [0x5d6a4c, 0x414d3c, 0x9fb0b4];
-                k.body([pale, green, dark, green, dark, green], [[0, -0.1, 0.06, 0.06], [0.7, -0.06, 0.34, 0.34], [2.4, 0, 0.56, 0.58], [4.6, 0.02, 0.62, 0.66],
-                    [6.6, 0.1, 0.48, 0.54], [8.6, 0.24, 0.26, 0.34], [10.5, 0.4, 0.04, 0.08]], { b: pale, n: 8 });
-                k.canopy([[3.4, 0.56, 0.22, 0.05], [4, 0.78, 0.3, 0.3], [5, 0.78, 0.3, 0.28], [6.1, 0.52, 0.16, 0.06]]);
-                const w = [[0.4, -0.4, 3.5, 6], [2.1, -0.25, 3.95, 5.9], [4.6, 0.02, 4.75, 5.95], [5.9, 0.16, 5.15, 6], [6.25, 0.2, 5.45, 5.95]];
-                k.wing([green, dark, green, dark], w, { b: pale });
-                k.mark('cross', w, 4, 0.48);
-                k.body([dark, green, green, 0x55595c], [[2.9, -0.62, 0.34, 0.34], [3.4, -0.62, 0.44, 0.44], [4.8, -0.6, 0.46, 0.46], [6, -0.58, 0.38, 0.38], [6.7, -0.56, 0.26, 0.26]],
-                    { x: 2.1, pair: true, b: pale, front: 0x17181a });
-                k.jet(2.1, -0.56, 6.8, 0.26, { l: 0.3 });
-                k.wing(green, [[0.1, 0.9, 8.9, 10.1], [1.7, 0.9, 9.4, 10.2], [1.95, 0.9, 9.65, 10.15]], { b: pale });
-                k.fin([green, dark, green], [[0.35, 0, 8.2, 10.4], [0.9, 0, 8.9, 10.5], [1.9, 0, 9.5, 10.6], [2.1, 0, 9.75, 10.5]]);
             } },
 
             mig15: { era: 'Cold War', name: 'MiG-15', size: [10.1, 10.08], speed: 4.2, roll: 200, build(k) {
@@ -7316,6 +7275,7 @@
             lab = { key: CONFIG.plane, wasPaused: paused, spots: {}, open: null, model: null, names: {} };
             paused = true;
             try { lab.spots = JSON.parse(localStorage.getItem('canyon-lab')) || {}; } catch { /* none kept */ }
+            for (const key in lab.spots) if (key !== 'f22' && !FIGHTERS[key]) delete lab.spots[key];     // planes since removed
 
             lab.scene = new THREE.Scene();
             lab.scene.background = new THREE.Color(0x6f8598);

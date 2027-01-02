@@ -460,16 +460,71 @@
         }
 
         /* Owner only: see setupTuning. */
-        #plane-tuning {
-            margin: 8px 0 12px;
-            padding: 2px 10px 10px;
-            border-left: 2px solid #88ff88;
+        #controls-panel #plane-tuning {
+            margin-bottom: 8px;
+            padding: 0 10px;
+            border: 2px solid #ffb347;
+            border-radius: 6px;
+            background: rgba(255, 179, 71, 0.12);
         }
 
-        #plane-tuning p {
-            margin-top: 6px;
-            font-size: 12px;
-            opacity: 0.8;
+        #controls-panel #plane-tuning[open] { padding-bottom: 10px; }
+        #plane-tuning summary { color: #ffb347; }
+        #plane-tuning h4 { margin-top: 10px; }
+        #plane-tuning p { font-size: 13px; }
+        #plane-tuning-note { margin-top: 6px; }
+
+        /* The owner's tabs, in a strip of their own above everything else. */
+        #tabs {
+            position: fixed;
+            inset: 0 0 auto;
+            height: 44px;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            padding: 0 max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
+            background: #1d1712;
+            color: #ffb347;
+            font-size: 14px;
+        }
+
+        #tabs b { margin-right: 6px; }
+
+        #tabs button {
+            height: 36px;
+            padding: 0 12px;
+            border: 1px solid rgba(255, 179, 71, 0.45);
+            border-radius: 6px;
+            background: none;
+            color: #fff;
+            font: inherit;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+
+        #tabs button[aria-current] { background: #ffb347; color: #1d1712; font-weight: 600; }
+
+        #music {
+            position: fixed;
+            top: 44px;
+            left: 0;
+            z-index: 1;
+            width: 100%;
+            height: calc(100vh - 44px);
+            height: calc(100dvh - 44px);
+            border: 0;
+            background: #2b1020;
+        }
+
+        .with-tabs #game-container {
+            top: 44px;
+            height: calc(100vh - 44px);
+            height: calc(100dvh - 44px);
+        }
+
+        .with-tabs #controls-panel {
+            max-height: calc(100vh - 128px);
+            max-height: calc(100dvh - 128px);
         }
 
         .checkbox-container {
@@ -569,6 +624,14 @@
     </style>
 </head>
 <body>
+    <nav id="tabs" aria-label="Drafts pages" hidden>
+        <b>Drafts</b>
+        <button type="button" data-tab="game" aria-current="page">Game</button>
+        <button type="button" data-tab="planes">Asset lab</button>
+        <button type="button" data-tab="music">Music</button>
+    </nav>
+    <iframe id="music" title="Music: swap the instruments" hidden></iframe>
+
     <div id="game-container">
         <div id="counter" aria-hidden="true"></div>
 
@@ -593,6 +656,18 @@
         <div id="controls-panel" hidden>
             <h3>Settings</h3>
 
+            <details data-group="drafts" id="plane-tuning" hidden open>
+                <summary>Drafts only</summary>
+                <p>Only you see these, but they change the game for every player.</p>
+                <h4 id="plane-tuning-name"></h4>
+                <label for="plane-speed">Speed: <span id="plane-speed-value" class="value-display"></span>x</label>
+                <input type="range" id="plane-speed" min="0.5" max="10" step="0.1">
+                <label for="plane-roll">Bank rate: <span id="plane-roll-value" class="value-display"></span>&deg;/s</label>
+                <input type="range" id="plane-roll" min="40" max="400" step="5">
+                <button id="plane-default" type="button">Back to default</button>
+                <p id="plane-tuning-note" role="status"></p>
+            </details>
+
             <details data-group="plane" open>
                 <summary>Plane</summary>
                 <label for="plane">Plane (or press F):</label>
@@ -600,15 +675,6 @@
 
                 <label for="plane-size">Plane size: <span id="plane-size-value" class="value-display">1.5</span>x</label>
                 <input type="range" id="plane-size" min="0.5" max="2.5" step="0.1" value="1.5">
-
-                <div id="plane-tuning" hidden>
-                    <label for="plane-speed">Speed: <span id="plane-speed-value" class="value-display"></span>x</label>
-                    <input type="range" id="plane-speed" min="0.5" max="10" step="0.1">
-                    <label for="plane-roll">Bank rate: <span id="plane-roll-value" class="value-display"></span>&deg;/s</label>
-                    <input type="range" id="plane-roll" min="40" max="400" step="5">
-                    <button id="plane-default" type="button">Back to default</button>
-                    <p id="plane-tuning-note" role="status"></p>
-                </div>
             </details>
 
             <details data-group="canyon">
@@ -697,7 +763,6 @@
             </details>
 
             <button id="apply-settings">Apply Settings</button>
-            <button id="open-lab" type="button" hidden>Asset lab: comment on the planes</button>
         </div>
 
         <div id="game-over">
@@ -4514,6 +4579,7 @@
         }
         function applyTuning() {
             const { speed, roll } = planeStats();
+            document.getElementById('plane-tuning-name').textContent = planeName(CONFIG.plane);
             FLIGHT.ROLL_RATE = THREE.MathUtils.degToRad(roll);
             document.getElementById('plane-speed').value = speed;
             document.getElementById('plane-speed-value').textContent = speed.toFixed(1);
@@ -6846,7 +6912,7 @@
         // the comments goes through lloyd.studio's feedback box, which starts Claude on
         // them. It shows the very models the game flies, so there is no copy to keep up
         // to date, and every spot is reported in the coordinates the model is built in.
-        // Open it from Settings on drafts.lloyd.studio, or with ?lab in the address.
+        // Open it from the tabs on drafts.lloyd.studio, or with ?lab in the address.
         const MAX_SPOTS = 12;
         let lab = null;
         const onDrafts = location.hostname === 'drafts.lloyd.studio';
@@ -6854,6 +6920,7 @@
         async function openLab() {
             if (lab) return;
             const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
+            if (lab || (onDrafts && tab !== 'planes')) return;      // left again while it loaded
             const el = (id) => document.getElementById(id);
             lab = { key: CONFIG.plane, wasPaused: paused, spots: {}, open: null, model: null, names: {} };
             paused = true;
@@ -7176,10 +7243,53 @@
             }
         }
 
+        // ---------------------------------------------------------------------
+        // Tabs, on drafts.lloyd.studio only: the game, the asset lab and the music
+        // ---------------------------------------------------------------------
+        // The music page (music/index.html) stays loaded once opened, so what it plays
+        // goes on over the game.
+        let tab = 'game';
+        let pausedBeforeMusic = false;
+
+        function showTab(name) {
+            if (name === tab) return;
+            const music = document.getElementById('music');
+            if (lab) closeLab();
+            if (tab === 'music') paused = pausedBeforeMusic;
+            tab = name;
+            music.hidden = name !== 'music';
+            if (name === 'music') {
+                pausedBeforeMusic = paused;
+                paused = true;
+                if (!music.getAttribute('src')) music.src = 'music/index.html';
+            }
+            if (name === 'planes') openLab();
+            for (const b of document.querySelectorAll('#tabs button')) {
+                if (b.dataset.tab === name) b.setAttribute('aria-current', 'page');
+                else b.removeAttribute('aria-current');
+            }
+        }
+
+        function setupTabs(first) {
+            const tabs = document.getElementById('tabs');
+            tabs.hidden = false;
+            document.body.classList.add('with-tabs');
+            for (const b of tabs.querySelectorAll('button')) {
+                b.addEventListener('click', () => {
+                    showTab(b.dataset.tab);
+                    b.blur();       // or the space bar would press it again
+                });
+            }
+            window.addEventListener('message', (e) => {
+                if (e.source !== document.getElementById('music').contentWindow || typeof e.data?.playing !== 'boolean') return;
+                tabs.querySelector('[data-tab=music]').textContent = e.data.playing ? 'Music: playing' : 'Music';
+            });
+            showTab(first);
+        }
+
         function setupLab() {
             const el = (id) => document.getElementById(id);
-            el('open-lab').hidden = !onDrafts;
-            el('open-lab').addEventListener('click', openLab);
+            el('lab-close').hidden = onDrafts;      // the tabs lead back there
             el('lab-close').addEventListener('click', closeLab);
             el('lab-plane').addEventListener('change', (e) => {
                 const key = e.target.value;
@@ -7205,7 +7315,7 @@
             });
             // Typing a comment must not fly the plane.
             for (const type of ['keydown', 'keyup']) {
-                document.addEventListener(type, (e) => { if (lab || e.target.type === 'text') e.stopImmediatePropagation(); }, true);
+                document.addEventListener(type, (e) => { if (lab || tab === 'music' || e.target.type === 'text') e.stopImmediatePropagation(); }, true);
             }
             // A tap marks a spot; anything longer or moving turns the plane.
             let down = null;
@@ -7217,12 +7327,18 @@
                     && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 8) tapInLab(e.clientX, e.clientY);
                 down = null;
             });
-            if (new URLSearchParams(location.search).has('lab')) openLab();
+            const asked = new URLSearchParams(location.search);
+            if (onDrafts) setupTabs(asked.has('lab') ? 'planes' : asked.has('music') ? 'music' : 'game');
+            else if (asked.has('lab')) openLab();
         }
 
         let lastTime = 0;
         function animate(currentTime = 0) {
             requestAnimationFrame(animate);
+            if (tab === 'music') {
+                lastTime = currentTime;
+                return;
+            }
             if (lab?.model) {
                 lastTime = currentTime;
                 renderLab();

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Canyon Flight: music</title>
+<script>/* An owner page: the public site sends visitors to the game. */if(/^(www\.)?lloyd\.studio$/.test(location.hostname))location.replace("../index%20(5).html")</script>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#2b1020;--deep:#1e0a17;--up:#43192f;--line:#6b3450;--ink:#ffeede;--dim:#dcb3b0;--hot:#ff9b62;--cool:#63dccb}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Outfit,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(28px,5vw,42px);line-height:1.05;font-weight:700}h2{font-size:24px;line-height:1.15;font-weight:600}h3{font-size:17px;font-weight:600}
+.w{padding-inline:max(16px,calc((100vw - 1240px)/2))}
+button,select,input,textarea{font:inherit;color:inherit}
+button,select{min-height:44px;border:1px solid var(--line);background:var(--up);border-radius:10px;padding:0 14px;cursor:pointer}
+select{padding-right:6px;max-width:100%}
+button:hover{border-color:var(--hot)}
+button[aria-pressed=true],button[aria-selected=true]{background:var(--hot);border-color:var(--hot);color:#2b1020;font-weight:600}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid var(--cool);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.scroll{display:flex;gap:8px;overflow-x:auto;padding:4px 0 8px;scrollbar-width:thin}.scroll>*{flex:none}
+.dim{color:var(--dim);font-size:15px}
+#hero{background:linear-gradient(#5b2450,#c2506a 55%,#ff9b62);padding-block:22px 0}
+#hero .row{justify-content:space-between;margin-bottom:12px}
+#roll{display:block;width:100%;height:clamp(210px,34vw,330px);cursor:pointer;touch-action:pan-y}
+#bar{position:sticky;top:0;z-index:5;background:var(--deep);padding-block:10px;border-bottom:1px solid var(--line)}
+#play{background:var(--cool);border-color:var(--cool);color:#102c2a;font-weight:700;min-width:92px}
+#stat{margin-left:auto}
+section{padding-block:22px}
+#parts button{display:grid;text-align:left;padding:8px 14px;min-width:132px;line-height:1.2}
+#parts small{font-size:13px;font-weight:400;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#now{background:var(--deep);border-block:1px solid var(--line)}
+.cols{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:28px;align-items:start}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;max-height:1240px;overflow:auto;margin-top:8px;padding:3px;align-content:start}
+#list div{display:flex}#list .i{flex:1;text-align:left;border-radius:10px 0 0 10px;border-right:0;line-height:1.15;padding:6px 10px;font-size:15px}#list .s{border-radius:0 10px 10px 0;padding:0;width:44px;flex:none;color:var(--dim);font-size:18px}#list .s[aria-pressed=true]{background:var(--up);color:var(--hot);border-color:var(--line)}
+input[type=search]{width:100%;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--deep);padding:0 12px;margin:8px 0}
+.gs{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:20px 28px}
+.k{display:grid;grid-template-columns:1fr auto;column-gap:8px;font-size:15px;margin-top:4px}
+.k output{font-variant-numeric:tabular-nums;color:var(--hot)}
+.k input{grid-column:1/-1;width:100%;height:30px;margin:0;accent-color:var(--hot);cursor:pointer;touch-action:pan-y}
+#spec{width:100%;height:84px;display:block;margin-block:6px}
+textarea{width:100%;min-height:84px;background:var(--deep);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:16px}
+details pre{white-space:pre-wrap;font-size:13px;overflow-wrap:anywhere}summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
+@media(max-width:820px){.cols{grid-template-columns:minmax(0,1fr)}#list{max-height:340px}}
+@media(max-width:600px){#bar{flex-wrap:nowrap;overflow-x:auto}#bar>*{flex:none}#stat{margin-left:0;order:1}#play{order:0}#bar button:not(#play){order:2}#list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style></head><body>
+<div id="hero"><div class="w row"><h1>Gymnopédie instrument swapper</h1><span class="dim" style="color:#ffe6d6">Tap the canyon to jump to a bar</span></div><canvas id="roll" role="img" aria-label="Notes of the piece, with the melody as bright bars above layered chords"></canvas></div>
+<div id="bar" class="w row"><button id="play">Play</button><button id="solo" aria-pressed="false">Solo part</button><button id="undo">Undo</button><button id="redo">Redo</button><button id="ab" title="Switch between two versions">Version A</button><button id="abc">Copy to B</button><span id="stat" class="dim" role="status">Ready</span></div>
+<section class="w"><h2>Start from a sound</h2><p class="dim">These change the melody only.</p><div class="scroll" id="mp"></div><p class="dim">These change the whole band.</p><div class="scroll" id="bp"></div></section>
+<section id="now" class="w"><div class="scroll" id="parts" role="tablist"></div>
+<div class="row" style="margin-top:8px"><button id="prev" aria-label="Previous instrument">‹ Prev</button><h2 id="nm" style="min-width:0"></h2><button id="next" aria-label="Next instrument">Next ›</button><button id="rnd">Surprise me</button><button id="rst">Reset sliders</button><button id="mute" aria-pressed="false">Mute part</button></div></section>
+<section class="w cols"><div><h2>Instruments</h2><div class="row" style="margin-top:8px"><button id="tA" aria-pressed="true">Main</button><button id="tB" aria-pressed="false">Blend layer</button></div><input type="search" id="q" placeholder="Search instruments" aria-label="Search instruments"><div class="scroll" id="fam"></div><div id="list"></div></div>
+<div><h2>Tuning</h2><p class="dim">Live sound of this part. The shaded band, 2 to 5 kHz, is where harshness usually sits. Double-tap a slider to reset it.</p><canvas id="spec" role="img" aria-label="Live frequency spectrum of the selected part"></canvas><div class="gs" id="knobs"></div></div></section>
+<section class="w" style="background:var(--deep)"><h2>Whole mix</h2><div class="gs" id="gk" style="margin-top:8px"></div><div class="row" style="margin-top:14px"><label for="loop">Loop</label><select id="loop"><option value="0,21">Whole piece</option><option value="4,8">Main melody, bars 5 to 8</option><option value="4,12">Bars 5 to 12</option><option value="16,21">Ending, bars 17 to 21</option></select><label for="crh">Chord rhythm</label><select id="crh"><option value="hold">Held all bar</option><option value="two">On beat 2, as written</option><option value="roll">Gently rolled</option></select><label for="dr">Drum pattern</label><select id="dr"><option value="syn">Steady</option><option value="lofi">Lo-fi swing</option><option value="brush">Sparse waltz</option></select></div></section>
+<section class="w"><h2>Keep a sound you like</h2><p class="dim">Copy the settings and paste them to Claude in the Canyon project to have that sound used. You can also paste settings back in here.</p><div class="row" style="margin:10px 0"><button id="cp">Copy settings</button><button id="ld">Load pasted settings</button></div><textarea id="code" aria-label="Settings text" spellcheck="false"></textarea>
+<details><summary>Sound sources and licence</summary><p class="dim">Music: Satie, 1888, from a CC0 score. Synths are generated on this page. Sampled instruments come from MuseScore_General (MIT licence; Frank Wen, Michael Cowgill, S. Christian Collins). If the samples ship in a product, this notice ships with them.</p><pre id="lic"></pre></details></section>
+<script src="data.js"></script><script src="engine.js"></script><script src="ui.js"></script>
+</body></html>

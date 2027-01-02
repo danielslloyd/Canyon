@@ -5104,6 +5104,7 @@
                 // out along them. Give it the wing's own sections and t: it takes the very
                 // panels skin() made of them, cut down to the picture.
                 // where: 'both', or 'left' for the US habit of top left, bottom right.
+                // upright: on both sides of a pair of fins instead, at the height x.
                 mark(kind, sections, x, r, o = {}) {
                     const at = Math.max(1, sections.findIndex((s) => s[0] >= x));
                     const [p, q] = [sections[at - 1], sections[at]];
@@ -5121,18 +5122,23 @@
                             // Underneath, skin() runs round the other way and cuts each panel
                             // along its other diagonal.
                             for (let piece of face > 0 ? [[a, b, c], [b, d, c]] : [[b, a, d], [a, c, d]]) {
-                                for (const [axis, middle, half] of [[0, x, wide], [2, z, high]]) {
+                                for (const [axis, middle, half] of o.upright ? [[0, x, high], [2, z, wide]] : [[0, x, wide], [2, z, high]]) {
                                     piece = clipped(clipped(piece, axis, 1, middle + half), axis, -1, half - middle);
                                 }
                                 for (let n = 1; n + 1 < piece.length; n++) {
                                     const corners = [piece[0], piece[n], piece[n + 1]];
                                     const [u, v] = [1, 2].map((m) => [corners[m][0] - corners[0][0], corners[m][2] - corners[0][2]]);
-                                    const up = (u[1] * v[0] - u[0] * v[1]) * side;
+                                    const up = (u[1] * v[0] - u[0] * v[1]) * (o.upright ? -side : side);
                                     if (Math.abs(up) < 1e-8) continue;
                                     if (up * face < 0) corners.reverse();
                                     for (const [cx, cy, cz] of corners) {
-                                        decal.pos.push(side * cx, cy, cz);
-                                        decal.uv.push(0.5 + (cx - x) / wide / 2, 0.5 - (cz - z) / high / 2);
+                                        if (o.upright) {
+                                            decal.pos.push(side * cy, cx, cz);
+                                            decal.uv.push(0.5 + (cz - z) / wide / 2, 0.5 + (cx - x) / high / 2);
+                                        } else {
+                                            decal.pos.push(side * cx, cy, cz);
+                                            decal.uv.push(0.5 + (cx - x) / wide / 2, 0.5 - (cz - z) / high / 2);
+                                        }
                                     }
                                     (decal.part ??= []).push(made.name);
                                 }
@@ -5527,7 +5533,7 @@
             su27: { era: 'Modern', name: 'Su-27 Flanker', size: [21.9, 14.7], speed: 6.2, roll: 320, build(k) {
                 const [blue, pale, deep] = [0x7fa3c0, 0xa6bccb, 0x54789a];
                 // One skin, as on the MiG-29: drooping nose, humped spine, broad deck.
-                k.loft([0xd6d8d4, 0xd6d8d4, blue, blue, deep, deep, blue, blue, blue, blue, blue, deep, deep], [
+                k.loft([0xd6d8d4, 0xd6d8d4, blue, blue, deep, deep, blue, blue, blue, blue, blue, blue, blue], [
                     [0, -0.46, 0.04, -0.5, 0, 0.5, 0.04, -0.54],
                     [0.9, -0.06, 0.32, -0.41, 0, 0.5, 0.32, -0.7],
                     [2, 0.27, 0.52, -0.26, 0, 0.5, 0.52, -0.79],
@@ -5541,24 +5547,31 @@
                     [13.25, 0.72, 2.2, 0.16, 0.1, 3.4, 1, -0.24, 0.06, 1.4],
                     [15, 0.56, 2.2, 0.16, 0, 3.4, 1, -0.22, 0.28, 1.4],
                     [16, 0.48, 2.36, 0.06, 0, 3.4, 1, -0.2, 0.46, 1.4],
-                    [18.4, 0.3, 2.3, -0.04, 0, 3.4, 1, -0.18, 0.54, 1.38]
+                    [17.2, 0.36, 2.2, -0.02, 0, 3.4, 1, -0.2, 0.52, 1.34]
                 ].map((s) => deckSection(...s)), { b: pale, from: 10 });
                 k.canopy([[3.4, 0.38, 0.2, 0.06], [4.5, 0.86, 0.46, 0.46], [5.7, 1, 0.48, 0.46], [8.2, 0.94, 0.28, 0.16]]);
-                // The sting between the engines.
-                k.body([blue, deep, blue], [[16, 0.1, 0.36, 0.32], [18.6, 0.04, 0.34, 0.3], [20.4, 0.02, 0.24, 0.2], [21.9, 0, 0.12, 0.12]], { b: pale });
-                k.duct([blue, blue, blue, deep, blue], [
+                // The flat sting between the engines, ending in a cone.
+                k.body([blue, blue, blue, blue, pale], [[15.5, 0.16, 0.4, 0.28], [17.4, 0.08, 0.6, 0.3], [19.2, 0.03, 0.54, 0.26], [20.2, 0.02, 0.33, 0.23], [21.5, 0, 0.17, 0.15], [21.9, 0, 0.06, 0.06]], { sq: 2.8, b: pale });
+                k.duct(blue, [
                     [[0.96, -0.04, 7.8], [1.82, -0.04, 7.8], [1.94, -0.16, 7.9], [1.94, -0.92, 8.55], [1.82, -1.06, 8.7], [0.98, -1.06, 8.7], [0.88, -0.92, 8.55], [0.88, -0.16, 7.9]],
                     [[0.9, 0.08, 10], [1.88, 0.08, 10], [2.02, -0.08, 10], [1.98, -0.98, 10], [1.84, -1.16, 10], [0.96, -1.16, 10], [0.8, -0.98, 10], [0.78, -0.06, 10]],
                     [[0.9, 0.08, 13.25], [1.88, 0.08, 13.25], [2.06, 0, 13.25], [2, -0.7, 13.25], [1.74, -1.02, 13.25], [1.04, -1.02, 13.25], [0.78, -0.7, 13.25], [0.76, 0, 13.25]],
-                    nacelleRing(1.38, -0.15, 0.7, 16), nacelleRing(1.35, -0.15, 0.67, 18.4)
+                    nacelleRing(1.38, -0.15, 0.72, 16), nacelleRing(1.34, -0.14, 0.72, 17.1)
                 ], { pair: true, mouth: 0.5, b: pale, under: [4, 5, 6] });
-                k.jet(1.35, -0.15, 19.9, 0.56, { l: 1.6 });
+                // Bare metal round the engines, standing clear of the deck, then the nozzles.
+                k.body([0x6d7275, 0x4b4e50, 0x3d3f41], [[16.3, -0.08, 0.5, 0.5], [17, -0.11, 0.73, 0.73], [18.4, -0.12, 0.71, 0.71], [19.1, -0.12, 0.6, 0.6]], { x: 1.32, pair: true, n: 12 });
+                k.jet(1.32, -0.12, 20.15, 0.53, { l: 1.05 });
+                // Beams outside the engines, which carry the fins and the tailplanes.
+                k.body(blue, [[14.5, 0.03, 0.1, 0.06], [15.8, -0.05, 0.24, 0.2], [18.8, -0.08, 0.24, 0.2], [20.1, -0.1, 0.08, 0.1]], { x: 2.12, pair: true, sq: 4, b: pale });
                 const w = [[2.2, 0.16, 10, 15], [5.2, 0.1, 12.7, 15.1], [7.2, 0.06, 14.5, 15.9]];
                 k.wing([blue, deep], w, { b: pale, t: 0.04 });
                 k.mark('redStar', w, 4.6, 0.75, { t: 0.04 });
                 k.body(0xd6d8d4, [[13.2, 0.06, 0.03, 0.03], [13.8, 0.06, 0.12, 0.12], [16.6, 0.06, 0.12, 0.12]], { x: 7.3, pair: true, n: 6 });
-                k.wing([deep, blue], [[1.9, -0.08, 16.7, 20], [4.6, -0.15, 19, 20.9], [4.95, -0.15, 19.6, 21]], { b: pale, t: 0.045 });
-                k.fin([blue, deep, blue], [[0, 2.2, 14.6, 18.6], [1.2, 2.2, 15.9, 18.9], [3.4, 2.2, 18, 20], [3.6, 2.2, 18.3, 20]], { pair: true, t: 0.045 });
+                k.wing([blue, blue], [[2, -0.1, 16.65, 20.05], [4.45, -0.14, 19.35, 20.4], [4.9, -0.15, 19.85, 20.05]], { b: pale, t: 0.045 });
+                const fin = [[0, 2.15, 14.95, 18.6], [0.7, 2.16, 15.5, 18.6], [3.35, 2.2, 17.3, 18.65], [3.85, 2.21, 17.65, 17.85]];
+                k.fin(deep, fin, { pair: true, t: 0.045 });
+                k.mark('redStar', fin, 1.75, 0.5, { t: 0.045, upright: true });
+                k.fin(deep, [[-1.25, 2.16, 16.6, 17.6], [-0.1, 2.16, 15.8, 17.8]], { pair: true, t: 0.05 });
             } },
             f35: { era: 'Modern', name: 'F-35 Lightning II', size: [15.7, 10.7], speed: 5.6, roll: 290, build(k) {
                 const [grey, belly, edge] = [0x636c6a, 0x505755, 0x7d8683];

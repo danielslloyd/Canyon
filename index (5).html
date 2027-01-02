@@ -327,6 +327,23 @@
             font-size: 14px;
         }
 
+        /* Going fullscreen, the phone puts its own message over the bottom (or the
+           top) middle for a few seconds. Stay above that, or beside it if there is
+           no height to spare. After a crash the spot below the plane is for Restart. */
+        #tilt-btn:not(.mouse) { bottom: calc(150px + env(safe-area-inset-bottom)); }
+        .ended #tilt-btn:not(.mouse) { bottom: calc(24px + env(safe-area-inset-bottom)); }
+
+        @media (max-height: 600px) {
+            #tilt-btn:not(.mouse), .ended #tilt-btn:not(.mouse) {
+                bottom: calc(24px + env(safe-area-inset-bottom));
+                left: auto;
+                right: calc(16px + env(safe-area-inset-right));
+                transform: none;
+                padding: 12px 16px;
+                font-size: 14px;
+            }
+        }
+
         #tilt-btn.mouse {
             bottom: 20px;
             left: 16px;
@@ -443,41 +460,55 @@
             margin-right: 8px;
         }
 
-        /* After a crash: words on the left, buttons on the right, wreck in between. */
+        /* After a crash: words above the plane, buttons below it. See placeEnd. */
         #game-over {
             position: absolute;
             inset: 0;
             display: none;
-            align-items: center;
-            justify-content: space-between;
-            padding: 0 16px;
             color: white;
             pointer-events: none;
         }
 
         #game-over > div {
-            width: 190px;
-            padding: 16px;
+            position: absolute;
+            top: 0;
+            left: 50%;
+            transform: translateX(-50%);
+            width: max-content;
+            max-width: calc(100% - 16px);
+            pointer-events: auto;
+        }
+
+        #end-words {
+            padding: 10px 18px;
             border-radius: 10px;
             background: rgba(0, 0, 0, 0.6);
-            pointer-events: auto;
+            text-align: center;
         }
 
         #game-over h2 {
             font-size: 24px;
-            margin-bottom: 10px;
+            line-height: 1.2;
             color: #ff6655;
         }
 
         #game-over p {
             font-size: 15px;
-            margin-top: 6px;
+            margin-top: 4px;
+        }
+
+        #game-over #end-hint { font-size: 13px; opacity: 0.85; }
+        #game-over p:empty { display: none; }
+
+        #end-buttons {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 8px;
         }
 
         #game-over button {
-            display: block;
-            width: 100%;
-            padding: 12px 6px;
+            padding: 12px 22px;
             font-size: 16px;
             background: #4CAF50;
             color: white;
@@ -486,28 +517,14 @@
             cursor: pointer;
         }
 
-        #game-over button + button {
-            margin-top: 10px;
-            background: #555;
-        }
+        #game-over button + button { background: #555; }
 
-        @media (max-width: 640px) {
-            #game-over {
-                padding: 0 6px;
-            }
-
-            #game-over > div {
-                width: 104px;
-                padding: 8px;
-            }
-
-            #game-over h2 {
-                font-size: 17px;
-            }
-
-            #game-over p, #game-over button {
-                font-size: 13px;
-            }
+        @media (max-width: 640px), (max-height: 500px) {
+            #end-words { padding: 6px 12px; }
+            #game-over h2 { font-size: 19px; }
+            #game-over p { font-size: 14px; margin-top: 2px; }
+            #game-over #end-hint { font-size: 12px; }
+            #game-over button { padding: 11px 16px; font-size: 15px; }
         }
 
         #instructions {
@@ -641,14 +658,14 @@
         </div>
 
         <div id="game-over">
-            <div>
+            <div id="end-words">
                 <h2 id="end-title">CRASHED!</h2>
                 <p id="end-time" hidden></p>
                 <p>Final Score: <strong id="final-score">0</strong></p>
                 <p id="end-hint">Yellow: collision shape, true size. Red: where it touched.</p>
                 <p id="end-saved" role="status"></p>
             </div>
-            <div>
+            <div id="end-buttons">
                 <button id="restart-btn">Restart</button>
                 <button id="end-challenge-btn" type="button" hidden>Challenge a friend</button>
                 <button id="end-scores-btn" type="button" hidden>Scores</button>
@@ -6938,6 +6955,7 @@
             updateHUD();
             updateCounter();
             document.getElementById('game-over').style.display = 'none';
+            document.getElementById('game-container').classList.remove('ended');
             crashPoint = -1;
         }
 
@@ -7597,7 +7615,32 @@
             el('end-saved').textContent = '';
             el('final-score').textContent = finished ? Math.floor(run.score) + pointsAgainstGhost() : Math.floor(score);
             el('end-scores-btn').hidden = !(isDaily() && onSite);
-            el('game-over').style.display = 'flex';
+            el('game-over').style.display = 'block';
+            el('game-container').classList.add('ended');
+        }
+
+        // Keep the words just above the plane in the picture and the buttons just
+        // below it, clear of whatever else is along the bottom.
+        const endPoint = new THREE.Vector3();
+        function placeEnd() {
+            const GAP = 14, EDGE = 8;
+            let top = Infinity, bottom = -Infinity;
+            aircraft.updateMatrixWorld();
+            camera.updateMatrixWorld();
+            for (const p of HULL) {
+                const y = (1 - endPoint.copy(p).applyMatrix4(aircraft.matrixWorld).project(camera).y) / 2 * viewSize.height;
+                top = Math.min(top, y);
+                bottom = Math.max(bottom, y);
+            }
+            const words = document.getElementById('end-words'), buttons = document.getElementById('end-buttons');
+            const box = buttons.getBoundingClientRect();
+            let floor = viewSize.height - EDGE;
+            for (const id of ['tilt-btn', 'instructions']) {
+                const other = document.getElementById(id).getBoundingClientRect();
+                if (other.width && other.left < box.right + EDGE && other.right > box.left - EDGE) floor = Math.min(floor, other.top - EDGE);
+            }
+            words.style.top = `${Math.max(EDGE, top - GAP - words.offsetHeight)}px`;
+            buttons.style.top = `${Math.min(floor - box.height, bottom + GAP)}px`;
         }
 
         function crossLine() {
@@ -8515,6 +8558,8 @@
                 else if (leadIn) countDown();
                 updateCollisionShape();
             }
+
+            if (gameOver) placeEnd();
 
             // Update skybox position to follow player
             const skybox = scene.getObjectByName('skybox');

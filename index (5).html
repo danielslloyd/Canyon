@@ -131,6 +131,9 @@
         #race option { background: #14181c; }
         #race button:hover { background: rgba(0, 0, 0, 0.7); }
         #race ol { list-style: none; margin-top: 8px; font-variant-numeric: tabular-nums; line-height: 1.5; }
+        #race li { width: max-content; padding: 6px 12px; border-radius: 8px; background: rgba(0, 0, 0, 0.5); }
+        #race li .ahead { color: #8dfc95; }
+        #race li .behind { color: #ff8a80; }
         #race li::before { content: '\25CF  '; color: var(--mark, white); }
 
         .ghost-tag {
@@ -7501,12 +7504,19 @@
             }
             if (!show || run.finished || performance.now() - gapsShown < 250) return;
             gapsShown = performance.now();
-            // Seconds and points this player is ahead (+) or behind (-).
-            const signed = (v, digits) => (v >= 0 ? '+' : '\u2212') + Math.abs(v).toFixed(digits);
+            // Always told from the player's side: green when ahead of the ghost, red when behind.
+            const gapLine = (v, text) => {
+                const el = document.createElement('div');
+                const even = /^0(\.0)? /.test(text);
+                el.className = even ? '' : v > 0 ? 'ahead' : 'behind';
+                el.textContent = even ? `Even on ${text.split(' ')[1] === 's' ? 'time' : 'points'}` : `${text} ${v > 0 ? 'ahead' : 'behind'}`;
+                return el;
+            };
             document.getElementById('race-gaps').replaceChildren(...lines.map(([g, gap, points]) => {
                 const li = document.createElement('li');
                 li.style.setProperty('--mark', g.mark);
-                li.textContent = gap === null ? `${g.label} crashed` : `${g.label} ${signed(gap, 1)} s, ${signed(points, 0)} points`;
+                li.textContent = gap === null ? `${g.label} crashed` : `You vs ${g.label}`;
+                if (gap !== null) li.append(gapLine(gap, `${Math.abs(gap).toFixed(1)} s`), gapLine(points, `${Math.abs(points).toFixed(0)} points`));
                 return li;
             }));
         }

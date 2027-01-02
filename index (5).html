@@ -4889,7 +4889,7 @@
             }
             const middle = (pts) => [0, 1, 2].map((i) => pts.reduce((sum, p) => sum + p[i], 0) / pts.length);
             // Skin a list of rings (same number of points each) and close both ends.
-            function skin(to, rings, color, front, back) {
+            function skin(to, rings, color, front, back, closed = true) {
                 for (let i = 0; i + 1 < rings.length; i++) {
                     const [r, s] = [rings[i], rings[i + 1]];
                     const inside = middle([...r, ...s]);
@@ -4901,19 +4901,40 @@
                     });
                 }
                 [[0, 1, front], [rings.length - 1, rings.length - 2, back]].forEach(([end, next, c]) => {
+                    if (end === 0 && !closed) return;
                     const r = rings[end];
                     const inside = middle(rings[next]);
                     for (let k = 1; k + 1 < r.length; k++) tri(to, r[0], r[k], r[k + 1], inside, c);
                 });
+            }
+            // The inside of an air intake: a lip around its edge, then a dark duct.
+            function intake(edge, depth, lip) {
+                const centre = middle(edge);
+                const mouth = edge.map((p) => p.map((v, i) => centre[i] + (v - centre[i]) * 0.9));
+                const end = mouth.map(([x, y, z]) => [x, y, z + depth]);
+                const behind = [centre[0], centre[1], centre[2] + 100];
+                edge.forEach((p, k) => {
+                    const l = (k + 1) % edge.length;
+                    tri(solid, p, edge[l], mouth[k], behind, lip);
+                    tri(solid, edge[l], mouth[l], mouth[k], behind, lip);
+                    // the duct's walls face its middle: away from a point outside them
+                    const outside = middle([mouth[k], mouth[l], end[k], end[l]]).map((v, i) => i === 2 ? v : 3 * v - 2 * centre[i]);
+                    tri(solid, mouth[k], mouth[l], end[k], outside, 0x2b2e31);
+                    tri(solid, mouth[l], end[l], end[k], outside, 0x2b2e31);
+                });
+                for (let k = 1; k + 1 < end.length; k++) tri(solid, end[0], end[k], end[k + 1], behind, 0x101113);
             }
             const sides = (o) => o.pair ? [1, -1] : [1];
 
             const kit = {
                 solid, glass, glow, disc, decal, props,
 
-                // Fuselage, pod or canopy. Stations: [z, y, half width, half height].
+                // Fuselage, pod or canopy. Stations: [z, y, half width, half height], and
+                // how far the middle has shifted sideways from o.x, if it has.
                 // c: colour, or one per stretch. b: belly. front/back: end caps.
                 // sq above 2 makes the section boxier. pair mirrors it to both sides.
+                // mouth: an open air intake in front, as deep as that. rake: how far its
+                // lower lip lies behind the upper one.
                 body(c, stations, o = {}) {
                     const n = o.n || 8;
                     const e = 2 / (o.sq || 2);
@@ -4924,14 +4945,16 @@
                         return [round(Math.cos(a)), round(Math.sin(a))];
                     });
                     for (const side of sides(o)) {
-                        const rings = stations.map(([z, y, w, h]) =>
-                            unit.map(([u, v]) => [side * ((o.x || 0) + u * w), y + v * h, z]));
+                        const rings = stations.map(([z, y, w, h, dx = 0], i) =>
+                            unit.map(([u, v]) => [side * ((o.x || 0) + dx + u * w), y + v * h,
+                                z + (i ? 0 : (o.rake || 0) * (1 - v) / 2)]));
                         skin(o.to || solid, rings, (i, k) => {
                             const up = Math.sin((k + 1) / n * Math.PI * 2);
                             if (up < -0.5 && o.b !== undefined) return o.b;
                             if (up > 0.9 && o.top !== undefined) return pick(o.top, i);
                             return pick(c, i);
-                        }, o.front ?? pick(c, 0), o.back ?? pick(c, stations.length - 2));
+                        }, o.front ?? pick(c, 0), o.back ?? pick(c, stations.length - 2), !o.mouth);
+                        if (o.mouth) intake(rings[0], o.mouth, pick(c, 0));
                     }
                 },
                 // A body of any section. Stations: [z, points], the points [x, y] running
@@ -5277,16 +5300,20 @@
             } },
             f15: { era: 'Modern', name: 'F-15 Eagle', size: [19.43, 13.05], speed: 6.5, roll: 310, build(k) {
                 const [grey, dark, pale] = [0x8796a3, 0x66747f, 0xa3b0ba];
-                k.body([dark, grey, grey, grey, grey, grey], [[0, -0.1, 0.05, 0.05], [1.7, 0, 0.44, 0.44], [4, 0.12, 0.62, 0.7], [7, 0.2, 0.66, 0.78], [11, 0.12, 0.9, 0.5], [15, 0.05, 0.8, 0.34], [17.6, 0, 0.5, 0.1]], { b: pale });
-                k.canopy([[2.7, 0.52, 0.28, 0.06], [3.7, 0.95, 0.42, 0.42], [5, 1.05, 0.44, 0.44], [7.2, 0.82, 0.24, 0.14]]);
-                k.body([grey, grey, dark, grey], [[5, 0.1, 0.4, 0.6], [6.6, 0, 0.5, 0.72], [11, -0.05, 0.62, 0.64], [14.5, -0.02, 0.6, 0.56], [17, 0, 0.52, 0.5]], { x: 1.15, pair: true, sq: 4, b: pale, front: 0x17181a });
-                k.jet(0.95, 0, 18.1, 0.5, { l: 1.2 });
-                const w = [[1.6, 0.35, 7, 13.9], [3, 0.33, 8.8, 13.9], [5.2, 0.28, 11.6, 13.9], [6.5, 0.25, 13.2, 14.9]];
-                k.wing([dark, grey, dark], w, { b: pale, t: 0.045 });
-                k.mark('usaGrey', w, 4.1, 0.65, { where: 'left', t: 0.045 });
-                k.body(grey, [[12.5, 0.05, 0.34, 0.28], [16, 0, 0.36, 0.24], [18, 0, 0.2, 0.08]], { x: 1.95, pair: true, sq: 4, b: pale });
-                k.wing([grey, dark], [[2.1, 0, 15.5, 18.6], [3.2, 0, 16.9, 19], [4.3, 0, 18.1, 19.4]], { b: pale, t: 0.045 });
-                k.fin([grey, dark, dark], [[0.15, 1.95, 13.8, 17.4], [1.8, 1.98, 15.7, 18], [3.3, 2, 17.3, 18.6], [3.45, 2, 17.5, 18.6]], { pair: true, t: 0.045 });
+                k.body([dark, grey, grey, grey, grey, grey, grey, grey], [[0, -0.25, 0.05, 0.05], [1.2, -0.13, 0.4, 0.38], [2.5, -0.03, 0.6, 0.62], [3.6, 0.1, 0.66, 0.76], [5.5, 0.13, 0.68, 0.82], [7.8, 0.25, 0.62, 0.95], [9.6, 0.13, 0.58, 0.83], [12.5, 0, 0.5, 0.68], [17.4, 0, 0.3, 0.3]], { b: pale });
+                k.canopy([[3.4, 0.82, 0.25, 0.06], [4.4, 1.04, 0.43, 0.4], [5.5, 1.11, 0.46, 0.45], [6.7, 1.1, 0.4, 0.34], [7.8, 1.1, 0.2, 0.12]]);
+                // Boxy intakes beside the cockpit, the upper lip well ahead of the lower one.
+                k.body([grey, grey, dark, grey], [[5.5, -0.12, 0.43, 0.69], [7.9, -0.12, 0.45, 0.69], [12, -0.1, 0.6, 0.68, -0.25], [15, -0.04, 0.58, 0.6, -0.42], [16.9, 0, 0.54, 0.54, -0.46]], { x: 1.13, pair: true, sq: 10, b: pale, mouth: 1, rake: 2 });
+                k.jet(0.67, 0, 17.95, 0.5, { l: 1.3 });
+                const w = [[1.4, 0.4, 8.83, 15.14], [3.95, 0.33, 11.35, 15.14], [5.7, 0.28, 13.09, 15.53], [6.4, 0.26, 13.79, 14.55], [6.52, 0.255, 14.02, 14.36]];
+                k.wing([dark, grey, dark, dark], w, { b: pale, t: 0.045 });
+                k.mark('usaGrey', w, 4.5, 0.6, { where: 'left', t: 0.045 });
+                // Shoulders that carry the wings, and run on as booms for the tail.
+                k.body([grey, grey, dark, grey, grey], [[7, 0.44, 0.08, 0.08], [8, 0.36, 0.3, 0.26], [9.5, 0.33, 0.52, 0.32], [14.6, 0.24, 0.52, 0.32], [16.6, 0.05, 0.46, 0.22], [18.8, -0.05, 0.14, 0.07, 0.17]], { x: 1.48, pair: true, sq: 3, b: pale });
+                // The tailplane's leading edge has a notch: the outer part starts further forward.
+                k.wing([grey, grey, grey, dark, dark], [[1.7, -0.05, 15.73, 18.94], [2.6, -0.05, 16.84, 19.15], [2.61, -0.05, 16.42, 19.15], [3.64, -0.05, 17.6, 19.4], [4.04, -0.05, 18.06, 19.08], [4.2, -0.05, 18.42, 18.78]], { b: pale, t: 0.045 });
+                k.fin([grey, dark, dark], [[0.2, 1.75, 14.9, 18.4], [1.8, 1.74, 16.15, 18.38], [3.42, 1.72, 17.4, 18.35]], { pair: true, t: 0.045 });
+                k.body(dark, [[17.1, 3.44, 0.03, 0.03], [17.4, 3.44, 0.08, 0.08], [18.45, 3.44, 0.06, 0.06]], { x: 1.72, pair: true, n: 6 });
             } },
             f16: { era: 'Modern', name: 'F-16 Fighting Falcon', size: [15.06, 9.96], speed: 6, roll: 340, build(k) {
                 const [grey, dark, pale] = [0x7f8a92, 0x5d676f, 0xa9b1b6];

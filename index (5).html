@@ -361,6 +361,9 @@
                 <option value="sunset">Sunset</option>
             </select>
 
+            <label for="weather">Weather:</label>
+            <select id="weather"></select>
+
             <label>Canyon Detail (LOD): <span id="lod-value" class="value-display">12</span></label>
             <input type="range" id="canyon-lod" min="2" max="20" value="12">
 
@@ -1908,6 +1911,7 @@
             planeSize: 1.5,         // size of every plane against the world
             objects: false,         // trees and boulders
             timeOfDay: 'morning',
+            weather: 'clear',       // key into WEATHER
             autopilotMode: 'beta',  // 'off', 'beta' (see AGGRESSION) or a key into PILOTS
             aggression: 'balanced', // key into AGGRESSION: how close to the walls it flies
             visualDebugging: false,
@@ -3252,6 +3256,7 @@
             createCounter();
 
             fillCanyonMenu();
+            fillWeatherMenu();
 
             // Create game elements
             noiseTexture = createNoiseTexture();
@@ -3259,6 +3264,7 @@
             createWaterMaterial();
             createSkybox();
             setupLighting();
+            setupWeather();
             await createAircraft();  // Wait for aircraft to load
             rollCanyon();
             createInitialCanyon();
@@ -3321,8 +3327,217 @@
             }
         };
 
+        // What the weather does to the palette above, whatever the hour.
+        // gray: how far the sky's colours fade to gray, dark: how bright they stay,
+        // sun: how much direct sun gets through, soft: what the shade loses or gains,
+        // fog: density added, clouds: [cover 0 to 1, how dark],
+        // wet, snow: how much of it lies on the ground, fall: what comes down.
+        const WEATHER = {
+            clear:  { label: 'Clear',         gray: 0,    dark: 1,    sun: 1,    soft: 1,    fog: 0,      clouds: [0, 0],      wet: 0, snow: 0 },
+            cloudy: { label: 'Partly cloudy', gray: 0.1,  dark: 0.97, sun: 0.9,  soft: 1,    fog: 0,      clouds: [0.46, 0.15], wet: 0, snow: 0 },
+            gray:   { label: 'Overcast',      gray: 0.7,  dark: 0.72, sun: 0.22, soft: 1.05, fog: 0.0002, clouds: [0.95, 0.35], wet: 0, snow: 0 },
+            fog:    { label: 'Thick fog',     gray: 0.55, dark: 0.82, sun: 0.25, soft: 1.05, fog: 0.0032, clouds: [0, 0],      wet: 0.3, snow: 0 },
+            rain:   { label: 'Rain',          gray: 0.75, dark: 0.5,  sun: 0.1,  soft: 0.95, fog: 0.0009, clouds: [1, 0.45],   wet: 1, snow: 0, fall: 'rain' },
+            storm:  { label: 'Thunderstorm',  gray: 0.7,  dark: 0.26, sun: 0.05, soft: 0.75, fog: 0.0010, clouds: [1, 0.6],    wet: 1, snow: 0, fall: 'rain', lightning: true },
+            snow:   { label: 'Snow',          gray: 0.75, dark: 0.8,  sun: 0.2,  soft: 1.05, fog: 0.0013, clouds: [1, 0.2],    wet: 0, snow: 1, fall: 'snow' }
+        };
+        function getWeather() {
+            return WEATHER[CONFIG.weather] || WEATHER.clear;
+        }
+
+        // The palette of this hour in this weather.
+        let mixedTOD = {};
         function getTOD() {
-            return TIME_OF_DAY[CONFIG.timeOfDay] || TIME_OF_DAY.morning;
+            const key = `${CONFIG.timeOfDay} ${CONFIG.weather}`;
+            if (mixedTOD.key === key) return mixedTOD.palette;
+            const t = TIME_OF_DAY[CONFIG.timeOfDay] || TIME_OF_DAY.morning;
+            const w = getWeather();
+            const dull = (hex, gray = w.gray, dark = w.dark) => {
+                const c = new THREE.Color(hex);
+                const light = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+                // Gray with a touch of blue, as under real cloud.
+                return c.lerp(new THREE.Color(light * 0.94, light, light * 1.1), gray).multiplyScalar(dark);
+            };
+            const dim = (rgb) => rgb.map((v) => v * (0.25 + 0.75 * w.dark));
+            const palette = {
+                ...t,
+                // Under cloud the sky is nearly one tone from the horizon up.
+                sky: { ...t.sky, horizon: dull(t.sky.horizon), top: dull(t.sky.top).lerp(dull(t.sky.horizon, w.gray, w.dark * 0.8), w.gray * 0.7) },
+                fog: { density: t.fog.density + w.fog },
+                sunGlow: t.sunGlow * w.sun,
+                sunColor: new THREE.Color(t.sunColor).multiplyScalar(w.sun),
+                fill: { color: dull(t.fill.color, w.gray, 1), intensity: t.fill.intensity * w.soft },
+                bounce: { ...t.bounce, intensity: t.bounce.intensity * w.soft * (0.4 + 0.6 * w.dark) },
+                light: { color: dull(t.light.color, w.gray * 0.8, 1), intensity: t.light.intensity * w.sun },
+                water: { deep: dim(t.water.deep), shallow: dim(t.water.shallow), foam: dim(t.water.foam) }
+            };
+            mixedTOD = { key, palette };
+            return palette;
+        }
+
+        // --- What falls, and lightning ----------------------------------------------
+        const groundWeather = { value: new Float32Array(2) };       // [wet, snow] on the ground
+        const cloudLayer = { value: new Float32Array(3) };          // [cover, dark, flash]
+        let falling = null;         // the rain or snow around the camera
+        let bolt = null;
+        let flash = 0;
+        let nextBolt = 4;
+        const calmFlashes = matchMedia('(prefers-reduced-motion: reduce)');
+
+        // Apply the chosen weather to everything but the palette, which getTOD mixes.
+        function setupWeather() {
+            const w = getWeather();
+            groundWeather.value.set([w.wet, w.snow]);
+            cloudLayer.value.set([w.clouds[0], w.clouds[1], 0]);
+            flash = 0;
+            nextBolt = 3;
+            for (const old of [falling, bolt]) if (old) {
+                scene.remove(old);
+                old.geometry.dispose();
+                old.material.dispose();
+            }
+            falling = bolt = null;
+            if (w.fall) scene.add(falling = createFalling(w.fall));
+        }
+
+        // Drops or flakes hang in the world, in a box that wraps round the camera, so
+        // flying through them looks right at any speed. Each is a streak as long as it
+        // moves past the camera in one short exposure.
+        const FALL_BOX = 90;
+        function createFalling(kind) {
+            const snow = kind === 'snow';
+            const n = snow ? 5000 : 4200;
+            const base = new Float32Array(n * 12);
+            const corner = new Float32Array(n * 12);
+            const index = [];
+            for (let i = 0; i < n; i++) {
+                const at = [Math.random(), Math.random(), Math.random()];
+                const size = 0.6 + 0.8 * Math.random();
+                for (let k = 0; k < 4; k++) {
+                    base.set(at, (i * 4 + k) * 3);
+                    corner.set([k & 1 ? 1 : -1, k >> 1, size], (i * 4 + k) * 3);
+                }
+                index.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 1, i * 4 + 3, i * 4 + 2);
+            }
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.BufferAttribute(base, 3));
+            geometry.setAttribute('aCorner', new THREE.BufferAttribute(corner, 3));
+            geometry.setIndex(index);
+            const material = new THREE.ShaderMaterial({
+                transparent: true,
+                depthWrite: false,
+                side: THREE.DoubleSide,
+                uniforms: {
+                    uDrift: { value: new THREE.Vector3() },         // how far it has all moved
+                    uPast: { value: new THREE.Vector3() },          // movement past the camera per exposure
+                    uHorizon: skyHorizon,
+                    uSkyTop: skyTop
+                },
+                vertexShader: `
+                    attribute vec3 aCorner;
+                    uniform vec3 uDrift, uPast;
+                    varying float vFade;
+                    varying vec2 vAt;
+                    void main() {
+                        const float BOX = ${FALL_BOX.toFixed(1)};
+                        vec3 p = mod(position * BOX + uDrift - cameraPosition, BOX) - BOX * 0.5;
+                        ${snow ? 'p += 0.6 * sin(position.yzx * 40.0 + uDrift.y * 0.25);' : ''}
+                        vec3 streak = uPast + normalize(uPast + vec3(0.0, -0.001, 0.0)) * ${snow ? '0.22' : '0.5'} * aCorner.z;
+                        float away = length(p);
+                        vec3 q = p + streak * (aCorner.y - 0.5);
+                        // Never thinner than about a pixel far off, but fainter then.
+                        float wide = ${snow ? '0.11' : '0.022'} * aCorner.z;
+                        float shown = max(wide, away * 0.0011);
+                        vec3 side = normalize(cross(streak, p) + vec3(1e-5));
+                        q += side * aCorner.x * shown;
+                        vFade = (wide / shown) * smoothstep(BOX * 0.5, BOX * 0.3, away) * smoothstep(2.0, 7.0, away);
+                        vAt = vec2(aCorner.x, aCorner.y * 2.0 - 1.0);
+                        gl_Position = projectionMatrix * viewMatrix * vec4(q + cameraPosition, 1.0);
+                    }
+                `,
+                fragmentShader: `
+                    uniform vec3 uHorizon;
+                    uniform vec4 uSkyTop;
+                    varying float vFade;
+                    varying vec2 vAt;
+                    void main() {
+                        float shape = (1.0 - vAt.x * vAt.x) * (1.0 - vAt.y * vAt.y);
+                        gl_FragColor = vec4(uHorizon * ${snow ? '1.25' : '1.1'}, clamp(shape * vFade * ${snow ? '1.0' : '0.75'}, 0.0, 1.0));
+                        #include <tonemapping_fragment>
+                        #include <colorspace_fragment>
+                    }
+                `
+            });
+            const mesh = new THREE.Mesh(geometry, material);
+            mesh.frustumCulled = false;
+            mesh.renderOrder = 5;
+            mesh.userData.speed = snow ? new THREE.Vector3(5, -9, 3) : new THREE.Vector3(7, -75, 4);
+            mesh.userData.seen = new THREE.Vector3();
+            return mesh;
+        }
+
+        function updateWeather(delta) {
+            if (falling) {
+                const { uDrift, uPast } = falling.material.uniforms;
+                const { speed, seen } = falling.userData;
+                uDrift.value.addScaledVector(speed, delta);
+                for (const k of ['x', 'y', 'z']) uDrift.value[k] %= FALL_BOX;
+                // Against the camera's own motion, in a 1/90 s exposure. A cut is not motion.
+                const moved = camera.position.clone().sub(seen).divideScalar(Math.max(delta, 1e-3));
+                seen.copy(camera.position);
+                if (moved.length() > 900) moved.set(0, 0, 0);
+                uPast.value.lerp(moved.negate().add(speed).multiplyScalar(1 / 90), 0.3);
+            }
+
+            if (!getWeather().lightning) return;
+            nextBolt -= delta;
+            if (nextBolt < 0) {
+                nextBolt = 5 + 9 * Math.random();
+                flash = 1;
+                scene.remove(bolt);
+                if (bolt) bolt.geometry.dispose();
+                scene.add(bolt = createBolt());
+            }
+            flash *= Math.exp(-delta * 5);
+            if (bolt) bolt.visible = flash > 0.25;
+            const glare = calmFlashes.matches ? 0 : flash;
+            cloudLayer.value[2] = glare;
+            renderer.toneMappingExposure = getTOD().exposure * (1 + 1.1 * glare);
+        }
+
+        // A jagged ribbon from the clouds down behind the canyon ahead.
+        function createBolt() {
+            const points = [];
+            const turn = flight.heading + (Math.random() - 0.5) * 0.9;
+            const foot = new THREE.Vector3(flight.x - Math.sin(turn) * 1500, 100, flight.z - Math.cos(turn) * 1500);
+            const across = new THREE.Vector3(Math.cos(turn), 0, -Math.sin(turn));
+            const branch = (from, drop, lean, wide, forks) => {
+                let at = from.clone();
+                const steps = 14;
+                for (let i = 0; i < steps; i++) {
+                    const next = at.clone().addScaledVector(across, (Math.random() - 0.5 + lean) * drop / steps * 1.3);
+                    next.y -= drop / steps;
+                    const [a, b] = [wide * (1 - i / steps * 0.6), wide * (1 - (i + 1) / steps * 0.6)];
+                    const corners = [[at, -a], [at, a], [next, -b], [at, a], [next, b], [next, -b]];
+                    for (const [p, w] of corners) points.push(...p.clone().addScaledVector(across, w).toArray());
+                    if (forks && i > 3 && Math.random() < 0.3) branch(next, drop * 0.3, Math.random() < 0.5 ? -0.5 : 0.5, b * 0.5, false);
+                    at = next;
+                }
+            };
+            branch(foot.add(new THREE.Vector3(0, 850, 0)), 900, 0, 4, true);
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+            return new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+                color: new THREE.Color(2.2, 2.4, 3.2), side: THREE.DoubleSide, fog: false }));
+        }
+
+        function chooseWeather(key) {
+            CONFIG.weather = key;
+            remember('canyon-weather', key);
+            showWorldSettings();
+            updateSkybox();
+            setupLighting();
+            setupWeather();
         }
 
         // Light thrown back up by the ground has the ground's colour.
@@ -3457,6 +3672,7 @@
                 shader.uniforms.uNoise = { value: noiseTexture };
                 shader.uniforms.uStrata = { value: strataTexture };
                 shader.uniforms.uTime = waterMaterial.uniforms.uTime;
+                shader.uniforms.uGround = groundWeather;
                 shader.vertexShader = shader.vertexShader
                     .replace('#include <common>', `#include <common>
                         attribute vec3 aRock;
@@ -3472,6 +3688,7 @@
                         uniform sampler2D uNoise;
                         uniform sampler2D uStrata;
                         uniform float uTime;
+                        uniform vec2 uGround;
                         varying vec3 vRock;
                         varying vec3 vRockPos;
                         varying vec3 vRockNormal;
@@ -3586,9 +3803,14 @@
                     #endif
 
                         rock *= 1.0 - 0.45 * vRock.y;
+                        // Rain darkens the rock; snow lies wherever it is not too steep.
+                        rock *= 1.0 - 0.38 * uGround.x * (1.0 - wet);
+                        float settled = uGround.y * smoothstep(0.30, 0.52, rN.y + (ground.a - 0.5) * 0.45 + (grain.b - 0.5) * 0.35)
+                            * smoothstep(0.3, 1.4, above + (grain.b - 0.5));
+                        rock = mix(rock, vec3(0.70, 0.75, 0.82), settled);
                         diffuseColor.rgb = rock;`)
                     .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-                        roughnessFactor = mix(roughnessFactor, 0.45, wet);`)
+                        roughnessFactor = mix(roughnessFactor, 0.45, max(wet, uGround.x * 0.75));`)
                     .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
                         vec3 slope = rockSlope(rW, 0.0110, 0.030) * 0.55      // bedding ledges
                                    + rockSlope(rW, 0.0470, 0.013) * 0.55      // vertical joints
@@ -3752,11 +3974,13 @@
             e[2] = clip.x; e[6] = clip.y; e[10] = clip.z + 1; e[14] = clip.w;
 
             waterMaterial.visible = false;
+            if (falling) falling.visible = false;
             renderer.setRenderTarget(reflectionTarget);
             renderer.clear();
             renderer.render(scene, cam);
             renderer.setRenderTarget(null);
             waterMaterial.visible = true;
+            if (falling) falling.visible = true;
         }
 
         // Push the current time-of-day palette into the water material uniforms.
@@ -3804,7 +4028,10 @@
                     uSunColor:    { value: new THREE.Color(t.sunColor) },
                     uSunGlow:     { value: t.sunGlow },
                     uSunGlowPow:  { value: t.sunGlowPow },
-                    uSunAngle:    { value: t.sunAngle }
+                    uSunAngle:    { value: t.sunAngle },
+                    uNoise:       { value: noiseTexture },
+                    uClouds:      cloudLayer,
+                    uTime:        waterMaterial.uniforms.uTime
                 },
                 vertexShader: `
                     varying vec3 vWorldPosition;
@@ -3823,6 +4050,9 @@
                     uniform float uSunGlow;
                     uniform float uSunGlowPow;
                     uniform float uSunAngle;
+                    uniform sampler2D uNoise;
+                    uniform vec3 uClouds;
+                    uniform float uTime;
                     varying vec3 vWorldPosition;
 
                     void main() {
@@ -3837,6 +4067,19 @@
                         float glow = pow(sd, uSunGlowPow) * uSunGlow * 3.0;
                         float disk = smoothstep(uSunAngle - 0.0006, uSunAngle, sd);
                         col += uSunColor * (glow + disk * 8.0);
+
+                        // A flat layer of cloud, drifting, lost in the haze at the horizon.
+                        if (uClouds.x > 0.0 && h > 0.01) {
+                            vec2 p = dir.xz / (h + 0.12) * 0.055 + uTime * vec2(0.0006, 0.0011);
+                            float n = texture2D(uNoise, p).b * 0.60 + texture2D(uNoise, p * 2.7 + 0.31).a * 0.27
+                                + texture2D(uNoise, p * 7.1 + 0.77).b * 0.13;
+                            float edge = mix(0.66, 0.22, uClouds.x);
+                            float cover = smoothstep(edge, edge + 0.13, n) * smoothstep(0.02, 0.22, h);
+                            float thick = smoothstep(edge, edge + 0.38, n);
+                            vec3 lit = uHorizon * 1.12 + uSunColor * 0.10 + uSunColor * pow(sd, 12.0) * 0.25;
+                            vec3 cloud = lit * (1.0 - uClouds.y * thick);
+                            col = mix(col, cloud, cover * 0.94) * (1.0 + 0.7 * uClouds.z * thick);
+                        }
 
                         gl_FragColor = vec4(col, 1.0);
                         #include <tonemapping_fragment>
@@ -5063,6 +5306,15 @@
             restartGame();
         }
 
+        function fillWeatherMenu() {
+            const menu = document.getElementById('weather');
+            for (const key in WEATHER) menu.add(new Option(WEATHER[key].label, key));
+            let saved = null;
+            try { saved = localStorage.getItem('canyon-weather'); } catch { /* storage blocked */ }
+            if (Object.hasOwn(WEATHER, saved ?? '')) CONFIG.weather = saved;
+            menu.value = CONFIG.weather;
+        }
+
         function fillCanyonMenu() {
             const menu = document.getElementById('canyon-type');
             for (const key in TERRAINS) menu.add(new Option(TERRAINS[key].label, key));
@@ -5116,6 +5368,7 @@
             document.getElementById('plane-size-value').textContent = CONFIG.planeSize.toFixed(1);
             document.getElementById('show-objects').checked = CONFIG.objects;
             document.getElementById('canyon-seed').value = CONFIG.seed;
+            document.getElementById('weather').value = CONFIG.weather;
         }
 
         function recallWorldSettings() {
@@ -5321,6 +5574,15 @@
                 new THREE.CylinderGeometry(radius * 0.7, radius, height, 4, 1, true).translate(0, height / 2, 0), hex);
             const material = new THREE.MeshStandardMaterial({
                 vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0, envMapIntensity: 0.7 });
+            material.onBeforeCompile = (shader) => {
+                shader.uniforms.uGround = groundWeather;
+                shader.fragmentShader = shader.fragmentShader
+                    .replace('#include <common>', '#include <common>\nuniform vec2 uGround;')
+                    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+                        diffuseColor.rgb *= 1.0 - 0.3 * uGround.x;
+                        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.70, 0.75, 0.82),
+                            uGround.y * smoothstep(0.25, 0.6, (vec4(normal, 0.0) * viewMatrix).y));`);
+            };
             objectShapes = {
                 conifer: join(trunk(0.16, 0.2, 0x8a7460),
                     cone(1, 0.1, 0.56, 0xc8c8c8, 0), cone(0.76, 0.34, 0.79, 0xe4e4e4, 0.5), cone(0.5, 0.6, 1, 0xffffff, 1)),
@@ -5580,6 +5842,10 @@
             });
             document.getElementById('plane-size').addEventListener('input', (e) => choosePlaneSize(Number(e.target.value)));
             document.getElementById('plane-size').addEventListener('change', (e) => e.target.blur());
+            document.getElementById('weather').addEventListener('change', (e) => {
+                chooseWeather(e.target.value);
+                e.target.blur();
+            });
             document.getElementById('canyon-seed').addEventListener('change', (e) => {
                 chooseSeed(e.target.value);
                 e.target.blur();
@@ -6236,6 +6502,7 @@
                 waterTime += delta;
                 waterMaterial.uniforms.uTime.value = waterTime;
                 groundMist.value[3] = waterTime;
+                updateWeather(delta);
             }
 
             // The mirrored view first; the main view reuses its shadow map.

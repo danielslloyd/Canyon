@@ -4751,28 +4751,105 @@
         const FIGHTER_DISC = new THREE.MeshBasicMaterial({
             color: 0xd8d8d8, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false });
 
-        // Flat shapes for wing markings, drawn bottom to top: [colour, points, size].
         const ring = (n, turn = 0) => Array.from({ length: n }, (_, i) => {
             const a = (i + turn) / n * Math.PI * 2;
             return [Math.sin(a), -Math.cos(a)];
         });
-        const STAR = ring(10).map(([x, z], i) => i % 2 ? [x * 0.4, z * 0.4] : [x, z]);
-        const bar = (w, h) => [[-w, -h], [w, -h], [w, h], [-w, h]];
+
+        // Wing markings are pictures, laid on the wing by kit.mark. Layers, drawn
+        // bottom to top: [colour, shape]. Points are in radii of the marking, which
+        // flies towards -y; a plain number is a disc of that radius.
+        const star = (r) => ring(10).map(([x, y], i) => i % 2 ? [x * r * 0.382, y * r * 0.382] : [x * r, y * r]);
+        const bar = (w, h, y = 0) => [[-w, y - h], [w, y - h], [w, y + h], [-w, y + h]];
+        // The US star fills its disc; each bar is a star's radius long and half as
+        // wide, level with the star's arms. Red stripes came in 1947.
+        const usBars = (w, h) => bar(w, h, -0.053);
+        const US = [[0x1f2c55, usBars(1.889, 0.333)], [0xe8e8e4, usBars(1.778, 0.222)], [0x1f2c55, 1], [0xe8e8e4, star(0.889)]];
         const MARKS = {
-            raf: [[0x23366f, ring(12), 1], [0xb5303a, ring(12), 0.42]],
-            japan: [[0xb3202a, ring(12), 1]],
-            usa: [[0x1f2c55, bar(1.95, 0.42), 1], [0xe8e8e4, bar(1.8, 0.28), 1], [0x1f2c55, ring(12), 1], [0xe8e8e4, STAR, 0.95]],
-            usaGrey: [[0x59616a, bar(1.95, 0.42), 1], [0x59616a, ring(12), 1], [0x99a1a8, STAR, 0.95]],
-            cross: [[0xe8e8e4, bar(1, 0.36), 1], [0xe8e8e4, bar(0.36, 1), 1], [0x1b1b1b, bar(1, 0.2), 1], [0x1b1b1b, bar(0.2, 1), 1]],
-            redStar: [[0xe8e8e4, STAR, 1.15], [0xc0222a, STAR, 0.95]],
-            sweden: [[0xe5b92e, ring(12), 1], [0x2a5a9c, ring(12), 0.8]]
+            raf: [[0x23366f, 1], [0xb5303a, 0.42]],
+            japan: [[0xb3202a, 1]],
+            usa: US,
+            usaJet: [...US.slice(0, 2), [0xb02a30, usBars(1.778, 0.074)], ...US.slice(2)],
+            usaGrey: [[0x59616a, usBars(1.889, 0.333)], [0x99a1a8, usBars(1.778, 0.222)], [0x59616a, 1], [0x99a1a8, star(0.889)]],
+            cross: [[0xe8e8e4, bar(1, 0.36)], [0xe8e8e4, bar(0.36, 1)], [0x1b1b1b, bar(1, 0.2)], [0x1b1b1b, bar(0.2, 1)]],
+            redStar: [[0xe8e8e4, star(1.15)], [0xc0222a, star(0.95)]],
+            sweden: [[0xe5b92e, 1], [0x2a5a9c, 0.8]]
         };
+        const MARK_AREA = [2, 1.25];    // half width and height of the picture, in radii
+
+        // One paint for each marking. Its outline is a picture of its own, over a
+        // colour that runs on past it, so that the edge stays clean from afar.
+        const markPaints = {};
+        function markPaint(kind) {
+            if (markPaints[kind]) return markPaints[kind];
+            const draw = (ground, colour) => {
+                const canvas = document.createElement('canvas');
+                [canvas.width, canvas.height] = [1024, 640];
+                const pen = canvas.getContext('2d');
+                pen.fillStyle = ground;
+                pen.fillRect(0, 0, canvas.width, canvas.height);
+                pen.translate(canvas.width / 2, canvas.height / 2);
+                pen.scale(canvas.width / 2 / MARK_AREA[0], canvas.height / 2 / MARK_AREA[1]);
+                for (const [c, shape] of MARKS[kind]) {
+                    pen.fillStyle = colour(c);
+                    pen.beginPath();
+                    if (typeof shape === 'number') pen.arc(0, 0, shape, 0, Math.PI * 2);
+                    else shape.forEach(([x, y]) => pen.lineTo(x, y));
+                    pen.fill();
+                }
+                const texture = new THREE.CanvasTexture(canvas);
+                texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+                return texture;
+            };
+            const css = (c) => `#${c.toString(16).padStart(6, '0')}`;
+            const map = draw(css(MARKS[kind][0][0]), css);
+            map.colorSpace = THREE.SRGBColorSpace;
+            return markPaints[kind] = new THREE.MeshStandardMaterial({
+                map, alphaMap: draw('#000', () => '#fff'), transparent: true, depthWrite: false,
+                polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+                flatShading: true, metalness: 0.25, roughness: 0.55, envMapIntensity: 0.55 });
+        }
+
+        // Cross-section of a wing or fin: [share of the chord, share of half the thickness].
+        const AIRFOIL = [[0, 0], [0.25, 1], [0.65, 1], [1, 0], [0.65, -1], [0.25, -1]];
+
+        // The part of a polygon where point[axis] * sign <= limit.
+        function clipped(points, axis, sign, limit) {
+            const over = (p) => p[axis] * sign - limit;
+            return points.flatMap((p, i) => {
+                const q = points[(i + 1) % points.length];
+                const [a, b] = [over(p), over(q)];
+                const cut = a * b < 0 ? [p.map((v, k) => v + (q[k] - v) * a / (a - b))] : [];
+                return a <= 0 ? [p, ...cut] : cut;
+            });
+        }
+
+        // A smooth curve through the stations of a loft, `cuts` steps to a stretch.
+        // It never swings past a station (Fritsch-Carlson).
+        function smoothStations(stations, cuts) {
+            const last = stations.length - 1;
+            const rise = (i, k) => (stations[i + 1][k] - stations[i][k]) / (stations[i + 1][0] - stations[i][0]);
+            const slope = (i, k) => {
+                if (i === 0) return rise(0, k) * 1.5;
+                if (i === last) return rise(last - 1, k);
+                const [a, b] = [rise(i - 1, k), rise(i, k)];
+                return a * b <= 0 ? 0 : 2 * a * b / (a + b);
+            };
+            return stations.flatMap((p, i) => i === last ? [p] : Array.from({ length: cuts }, (_, c) => {
+                const q = stations[i + 1];
+                const [t, d] = [c / cuts, q[0] - p[0]];
+                return p.map((v, k) => k === 0 ? v + d * t
+                    : v * (1 + 2 * t) * (1 - t) ** 2 + slope(i, k) * d * t * (1 - t) ** 2
+                    + q[k] * t * t * (3 - 2 * t) - slope(i + 1, k) * d * t * t * (1 - t));
+            }));
+        }
 
         function createFighterKit() {
             const solid = { pos: [], col: [] };
             const glass = { pos: [], col: [] };
             const glow = { pos: [], col: [] };
             const disc = { pos: [], col: [] };
+            const decal = { pos: [], uv: [], kind: '' };
             const props = [];
             const made = { count: 0, depth: 0, name: '' };      // the build step at work, for the asset lab
             const paint = new THREE.Color();
@@ -4812,7 +4889,7 @@
             const sides = (o) => o.pair ? [1, -1] : [1];
 
             const kit = {
-                solid, glass, glow, disc, props,
+                solid, glass, glow, disc, decal, props,
 
                 // Fuselage, pod or canopy. Stations: [z, y, half width, half height].
                 // c: colour, or one per stretch. b: belly. front/back: end caps.
@@ -4837,8 +4914,9 @@
                         }, o.front ?? pick(c, 0), o.back ?? pick(c, stations.length - 2));
                     }
                 },
+                // Blown glass, unless it says how many sides it has: then flat panes.
                 canopy(stations, o = {}) {
-                    kit.body(0, stations, { n: 6, to: glass, ...o });
+                    kit.body(0, o.n ? stations : smoothStations(stations, 5), { n: 16, to: glass, ...o });
                 },
 
                 // Wings and tailplanes, both sides. Sections from root to tip:
@@ -4854,31 +4932,50 @@
                     const rings = sections.map(([s, q, le, te]) => {
                         const chord = te - le;
                         const t = chord * (o.t || 0.08) / 2;
-                        return [[0, 0], [0.25, t], [0.65, t], [1, 0], [0.65, -t], [0.25, -t]].map(([f, d]) =>
-                            o.upright ? [o.side * (q + d), s, le + f * chord] : [o.side * s, q + d, le + f * chord]);
+                        return AIRFOIL.map(([f, d]) =>
+                            o.upright ? [o.side * (q + d * t), s, le + f * chord] : [o.side * s, q + d * t, le + f * chord]);
                     });
                     skin(solid, rings, (i, k) => k >= 3 && !o.upright && o.b !== undefined ? pick(o.b, i) : pick(c, i),
                         pick(c, 0), pick(c, sections.length - 2));
                 },
-                // A marking on the top and bottom of both wings, at x out along them.
+                // A marking of radius r painted on the top and bottom of both wings, at x
+                // out along them. Give it the wing's own sections and t: it takes the very
+                // panels skin() made of them, cut down to the picture.
                 // where: 'both', or 'left' for the US habit of top left, bottom right.
                 mark(kind, sections, x, r, o = {}) {
-                    const i = Math.max(1, sections.findIndex((s) => s[0] >= x));
-                    const [p, q] = [sections[i - 1], sections[i]];
+                    const at = Math.max(1, sections.findIndex((s) => s[0] >= x));
+                    const [p, q] = [sections[at - 1], sections[at]];
                     const f = (x - p[0]) / (q[0] - p[0]);
-                    const mix = (k) => p[k] + (q[k] - p[k]) * f;
-                    const slope = (q[1] - p[1]) / (q[0] - p[0]);
-                    const t = (mix(3) - mix(2)) * (o.t || 0.08) / 2;
-                    const z = mix(2) + (mix(3) - mix(2)) * 0.45;
+                    const [le, te] = [2, 3].map((k) => p[k] + (q[k] - p[k]) * f);
+                    const z = le + (te - le) * 0.45;
+                    const [wide, high] = MARK_AREA.map((v) => v * r);
+                    decal.kind = kind;
                     for (const side of [1, -1]) for (const face of [1, -1]) {
                         if (o.where === 'left' && side !== -face) continue;
-                        MARKS[kind].forEach(([color, shape, size], layer) => {
-                            const lift = face * (t + 0.02 + layer * 0.015);
-                            const at = ([u, v]) => [side * (x + u * r * size), mix(1) + u * r * size * slope + lift, z + v * r * size];
-                            const hub = at([0, 0]);
-                            const under = [hub[0], hub[1] - face, hub[2]];
-                            shape.forEach((s, k) => tri(solid, hub, at(s), at(shape[(k + 1) % shape.length]), under, color));
-                        });
+                        const rings = sections.map(([s, y, front, back]) => AIRFOIL.slice(0, 4).map(([c, d]) =>
+                            [s, y + face * (d * (back - front) * (o.t || 0.08) / 2 + 0.003), front + c * (back - front)]));
+                        for (let i = 0; i + 1 < rings.length; i++) for (let k = 0; k < 3; k++) {
+                            const [a, b, c, d] = [rings[i][k], rings[i][k + 1], rings[i + 1][k], rings[i + 1][k + 1]];
+                            // Underneath, skin() runs round the other way and cuts each panel
+                            // along its other diagonal.
+                            for (let piece of face > 0 ? [[a, b, c], [b, d, c]] : [[b, a, d], [a, c, d]]) {
+                                for (const [axis, middle, half] of [[0, x, wide], [2, z, high]]) {
+                                    piece = clipped(clipped(piece, axis, 1, middle + half), axis, -1, half - middle);
+                                }
+                                for (let n = 1; n + 1 < piece.length; n++) {
+                                    const corners = [piece[0], piece[n], piece[n + 1]];
+                                    const [u, v] = [1, 2].map((m) => [corners[m][0] - corners[0][0], corners[m][2] - corners[0][2]]);
+                                    const up = (u[1] * v[0] - u[0] * v[1]) * side;
+                                    if (Math.abs(up) < 1e-8) continue;
+                                    if (up * face < 0) corners.reverse();
+                                    for (const [cx, cy, cz] of corners) {
+                                        decal.pos.push(side * cx, cy, cz);
+                                        decal.uv.push(0.5 + (cx - x) / wide / 2, 0.5 - (cz - z) / high / 2);
+                                    }
+                                    (decal.part ??= []).push(made.name);
+                                }
+                            }
+                        }
                     }
                 },
 
@@ -4957,7 +5054,7 @@
                 const w = roundWing(5.6, 2.5, 3.35, 0.36, -0.38, 0.62);
                 k.wing([green, brown, green, brown, green], w, { b: sky });
                 k.mark('raf', w, 3.9, 0.62);
-                k.body(sky, [[3.5, -0.62, 0.28, 0.12], [4.6, -0.62, 0.28, 0.14]], { x: 1.5, pair: true, sq: 4 });
+                k.body(sky, [[3.3, -0.42, 0.3, 0.16], [4.1, -0.41, 0.3, 0.19], [4.6, -0.35, 0.28, 0.1]], { x: 1.5, pair: true, sq: 4, front: 0x1a1a1a });
                 k.wing(green, roundWing(1.6, 1.15, 8.3, 0.45, 0.28, 0, 0.05), { b: sky });
                 k.fin([brown, green, green], [[0.2, 0, 7.7, 9.3], [0.8, 0, 8.05, 9.5], [1.3, 0, 8.4, 9.4], [1.5, 0, 8.7, 9.15]]);
             } },
@@ -5029,7 +5126,7 @@
                 k.prop(0, 0, 1.7, 4, red, { w: 0.38, l: 0.8 });
                 k.body([red, silver, silver, silver, silver, silver, silver], [[0.8, 0, 0.4, 0.42], [1.5, 0, 0.42, 0.52], [2.8, 0, 0.44, 0.58], [4, 0, 0.44, 0.62],
                     [5.3, 0.04, 0.4, 0.56], [7, 0.12, 0.26, 0.36], [8.4, 0.2, 0.14, 0.24], [9.5, 0.24, 0.05, 0.14]], { top: [red, olive, olive, silver, silver, silver, silver] });
-                k.body(silver, [[4, -0.66, 0.26, 0.2], [5, -0.68, 0.28, 0.28], [6.9, -0.25, 0.16, 0.16]], { sq: 3, front: 0x1a1a1a });
+                k.body(silver, [[3.9, -0.74, 0.29, 0.25], [4.6, -0.75, 0.34, 0.34], [5.5, -0.66, 0.34, 0.36], [6.5, -0.42, 0.26, 0.28], [7.1, -0.2, 0.18, 0.18]], { n: 12, sq: 3, front: 0x1a1a1a });
                 k.canopy([[3.2, 0.52, 0.2, 0.05], [3.8, 0.72, 0.27, 0.28], [4.6, 0.76, 0.27, 0.28], [5.8, 0.5, 0.12, 0.06]]);
                 const w = [[0.3, -0.42, 2.55, 5.15], [1.1, -0.34, 2.85, 5.05], [3.6, -0.1, 3.2, 4.75], [5.3, 0.08, 3.45, 4.5], [5.65, 0.11, 3.6, 4.4]];
                 k.wing([silver, silver, silver, red], w);
@@ -5075,7 +5172,7 @@
                 k.canopy([[2, 0.62, 0.24, 0.06], [2.7, 0.9, 0.36, 0.34], [3.7, 0.94, 0.37, 0.34], [5.1, 0.76, 0.18, 0.08]]);
                 const w = [[0.5, -0.45, 3.5, 6.9], [2, -0.37, 4.6, 7.25], [3.9, -0.26, 6, 7.85], [4.3, -0.24, 6.3, 7.95], [5.4, -0.18, 7.1, 8.3], [5.65, -0.17, 7.5, 8.3]];
                 k.wing([silver, silver, yellow, silver, silver], w);
-                k.mark('usa', w, 2.95, 0.5, { where: 'left' });
+                k.mark('usaJet', w, 2.95, 0.5, { where: 'left' });
                 k.jet(0, 0.1, 10.5, 0.38);
                 k.wing(silver, [[0.3, 0.3, 8.6, 9.95], [1.95, 0.55, 9.9, 10.8], [2.1, 0.57, 10.2, 10.85]]);
                 k.fin([silver, black, yellow], [[0.4, 0, 7.4, 10.1], [1.5, 0, 9, 10.8], [1.8, 0, 9.3, 10.95], [2.55, 0, 10.05, 11.3]]);
@@ -5087,7 +5184,7 @@
                 k.canopy([[2.9, 0.58, 0.28, 0.06], [3.8, 0.96, 0.38, 0.36], [4.8, 0.98, 0.38, 0.34], [6.6, 0.8, 0.2, 0.1]]);
                 const w = [[0.6, -0.4, 5.2, 10.1], [2.6, -0.4, 7.2, 10.5], [4.4, -0.4, 9, 11.4], [5.7, -0.4, 10.3, 12], [5.9, -0.4, 10.7, 12]];
                 k.wing([olive, tan, green], w, { b: pale, t: 0.055 });
-                k.mark('usa', w, 3.6, 0.55, { where: 'left', t: 0.055 });
+                k.mark('usaJet', w, 3.6, 0.55, { where: 'left', t: 0.055 });
                 k.jet(0, 0.06, 14, 0.55);
                 k.wing([olive, tan], [[0.5, -0.35, 10.9, 13.1], [2.6, -0.35, 13, 14.3], [2.8, -0.35, 13.4, 14.35]], { b: pale, t: 0.05 });
                 k.fin([tan, olive, green], [[0.6, 0, 9.6, 13.3], [1.3, 0, 10.9, 13.7], [2.8, 0, 12.5, 14.4], [3.1, 0, 13, 14.5]], { t: 0.05 });
@@ -5128,7 +5225,7 @@
                 k.jet(0.72, -0.2, 14.3, 0.46);
                 const w = [[1, -0.5, 7.2, 12.9], [2.6, -0.5, 9, 13], [4.1, -0.5, 10.7, 13.1], [5.6, -0.16, 12.2, 13.8], [5.85, -0.1, 12.6, 13.9]];
                 k.wing(grey, w, { b: white, t: 0.05 });
-                k.mark('usa', w, 3.3, 0.6, { where: 'left', t: 0.05 });
+                k.mark('usaJet', w, 3.3, 0.6, { where: 'left', t: 0.05 });
                 k.wing([grey, grey], [[0.3, 0.45, 15, 17.4], [2.5, -0.5, 17.2, 18.4], [2.7, -0.58, 17.6, 18.5]], { b: white, t: 0.05 });
                 k.fin([grey, black, yellow], [[0.5, 0, 12.6, 17.7], [1.2, 0, 14.6, 17.9], [2.4, 0, 16.3, 18.5], [2.75, 0, 16.9, 18.7]], { t: 0.05 });
             } },
@@ -5142,7 +5239,7 @@
                 k.wing(dark, [[0.6, 0.15, 5.9, 12.4], [1.4, 0.16, 7.4, 12.6], [2.8, 0.18, 9.3, 12.7]], { b: pale, t: 0.04 });
                 const w = [[2.4, 0.16, 9.2, 12.7], [4, 0.12, 10.4, 13.1], [6.9, 0.05, 12.7, 14.2], [7.3, 0.04, 13.3, 14.4]];
                 k.wing(grey, w, { b: pale, t: 0.06 });
-                k.mark('usa', w, 4.7, 0.62, { where: 'left', t: 0.06 });
+                k.mark('usaJet', w, 4.7, 0.62, { where: 'left', t: 0.06 });
                 k.wing(grey, [[1.9, -0.05, 14.3, 17.2], [4.1, -0.05, 16.9, 18.4], [4.35, -0.05, 17.4, 18.5]], { b: pale, t: 0.045 });
                 k.fin([grey, black, black], [[0.35, 1.5, 13.3, 16.9], [1.5, 1.6, 14.8, 17.2], [2.8, 1.72, 16.2, 17.8], [2.95, 1.74, 16.6, 17.8]], { pair: true, t: 0.045 });
             } },
@@ -5163,7 +5260,7 @@
             f16: { era: 'Modern', name: 'F-16 Fighting Falcon', size: [15.06, 9.96], speed: 6, roll: 340, build(k) {
                 const [grey, dark, pale] = [0x7f8a92, 0x5d676f, 0xa9b1b6];
                 k.body([0x494f55, grey, dark, grey, grey, grey], [[0, 0.1, 0.05, 0.05], [1.5, 0.12, 0.36, 0.34], [3.6, 0.18, 0.5, 0.52], [6.5, 0.2, 0.66, 0.62], [10, 0.15, 0.7, 0.62], [12.8, 0.1, 0.62, 0.6], [13.8, 0.1, 0.54, 0.54]], { b: pale });
-                k.canopy([[2.3, 0.48, 0.24, 0.06], [3.3, 0.84, 0.38, 0.4], [4.4, 0.92, 0.4, 0.4], [6.2, 0.72, 0.24, 0.14]]);
+                k.canopy([[2.3, 0.45, 0.15, 0.06], [3.3, 0.84, 0.38, 0.4], [4.4, 0.92, 0.4, 0.4], [6.2, 0.72, 0.24, 0.14]]);
                 k.body(grey, [[4, -0.52, 0.46, 0.3], [6, -0.45, 0.56, 0.42], [9.5, -0.25, 0.56, 0.42]], { b: pale, sq: 3, front: 0x17181a });
                 k.jet(0, 0.1, 14.8, 0.5, { l: 1.2 });
                 const w = [[0.4, 0.15, 3.7, 11.2], [0.95, 0.15, 6, 11.2], [1.4, 0.15, 7, 11.2], [4.55, 0.15, 9.8, 11.2], [4.7, 0.15, 9.9, 11.2]];
@@ -5183,7 +5280,7 @@
                 k.jet(0.62, 0, 16.3, 0.45, { l: 1.2 });
                 const w = [[0.5, 0.3, 4.2, 12.3], [0.95, 0.3, 6, 12.4], [1.5, 0.3, 8.2, 12.5], [5.4, 0.2, 10.4, 12.4], [6.1, 0.18, 10.9, 12.5]];
                 k.wing([navy, navy, navy, gold], w, { b: pale, t: 0.045 });
-                k.mark('usa', w, 3.4, 0.55, { where: 'left', t: 0.045 });
+                k.mark('usaJet', w, 3.4, 0.55, { where: 'left', t: 0.045 });
                 k.wing([navy, gold], [[1, 0, 14, 16.2], [2.9, -0.06, 15.6, 17], [3.4, -0.08, 16.1, 17.1]], { b: pale, t: 0.045 });
                 k.fin([navy, navy, gold], [[0.3, 0.95, 11.2, 14.1], [1.6, 1.4, 12.8, 14.7], [2.4, 1.68, 13.7, 15.1], [2.9, 1.85, 14.2, 15.3]], { pair: true, t: 0.05 });
             } },
@@ -5202,7 +5299,7 @@
             su27: { era: 'Modern', name: 'Su-27 Flanker', size: [21.9, 14.7], speed: 6.2, roll: 320, build(k) {
                 const [blue, pale, deep] = [0x7fa3c0, 0xa6bccb, 0x54789a];
                 k.body([0xd6d8d4, blue, deep, blue, blue, deep, blue], [[0, -0.5, 0.05, 0.05], [2, -0.28, 0.52, 0.5], [4.6, 0.02, 0.7, 0.76], [7.4, 0.24, 0.74, 0.86], [11.5, 0.2, 0.95, 0.52], [16, 0.08, 0.7, 0.34], [18.4, 0, 0.34, 0.3], [21.9, 0, 0.14, 0.14]], { b: pale });
-                k.canopy([[3.4, 0.38, 0.3, 0.06], [4.5, 0.86, 0.46, 0.46], [5.7, 1, 0.48, 0.46], [8.2, 0.94, 0.28, 0.16]]);
+                k.canopy([[3.4, 0.38, 0.2, 0.06], [4.5, 0.86, 0.46, 0.46], [5.7, 1, 0.48, 0.46], [8.2, 0.94, 0.28, 0.16]]);
                 k.body([blue, deep, blue], [[8.2, -0.6, 0.5, 0.54], [10.5, -0.55, 0.62, 0.62], [15, -0.3, 0.64, 0.62], [18.4, -0.15, 0.58, 0.58]], { x: 1.4, pair: true, sq: 4, b: pale, front: 0x17181a });
                 k.jet(1.35, -0.15, 19.9, 0.56, { l: 1.6 });
                 const w = [[0.5, 0.18, 6, 15], [1.2, 0.18, 7.8, 15], [2.2, 0.16, 10, 15], [5.2, 0.1, 12.7, 15.1], [7.2, 0.06, 14.5, 15.9]];
@@ -5305,17 +5402,24 @@
                 if (!part.pos.length) return;
                 const geometry = new THREE.BufferGeometry();
                 geometry.setAttribute('position', new THREE.Float32BufferAttribute(part.pos, 3));
-                geometry.setAttribute('color', new THREE.Float32BufferAttribute(part.col, 3));
+                if (part.col) geometry.setAttribute('color', new THREE.Float32BufferAttribute(part.col, 3));
+                if (part.uv) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(part.uv, 2));
                 geometry.computeVertexNormals();
                 const mesh = new THREE.Mesh(geometry, material);
                 mesh.userData.part = part.part;
                 mesh.castShadow = mesh.receiveShadow = shadow;
                 model.add(mesh);
+                return mesh;
             };
             add(kit.solid, paint, true);
             add(kit.glass, FIGHTER_GLASS, true);
             add(kit.glow, FIGHTER_GLOW, false);
             add(kit.disc, FIGHTER_DISC, false);     // stands for the blades in the collision shape
+            if (kit.decal.pos.length) {
+                const marking = add(kit.decal, markPaint(kit.decal.kind), false);
+                marking.receiveShadow = true;
+                marking.userData.noHull = true;
+            }
 
             const box = new THREE.Box3().setFromObject(model);
             const built = box.getSize(new THREE.Vector3());
@@ -6867,7 +6971,7 @@
             const copy = plane.clone();
             copy.traverse((child) => {
                 if (!child.isMesh) return;
-                child.visible = child.material !== FIGHTER_DISC;
+                child.visible = child.material !== FIGHTER_DISC && !child.material.alphaMap;      // no markings
                 child.material = material;
                 child.castShadow = child.receiveShadow = false;
                 child.renderOrder = 4;

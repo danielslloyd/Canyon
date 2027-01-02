@@ -115,6 +115,8 @@
         }
 
         #race label { display: block; margin-top: 8px; }
+        #race #challenge-btn { display: block; margin-top: 8px; }
+        #race #challenge-btn[hidden] { display: none; }
 
         #race select {
             max-width: 170px;
@@ -160,7 +162,8 @@
 
         #big-note small { display: block; font-size: 17px; font-weight: 400; }
 
-        #scores {
+        #scores,
+        #challenge {
             position: absolute;
             inset: 0;
             z-index: 15;
@@ -170,7 +173,7 @@
             background: rgba(0, 0, 0, 0.35);
         }
 
-        #scores > div {
+        :is(#scores, #challenge) > div {
             width: min(430px, calc(100% - 20px));
             max-height: calc(100% - 20px);
             overflow-y: auto;
@@ -181,10 +184,10 @@
             font-size: 15px;
         }
 
-        #scores h2 { font-size: 19px; }
-        #scores p { margin: 6px 0; line-height: 1.4; }
-        #scores .row { display: flex; gap: 8px; margin: 10px 0; }
-        #scores button, #scores input {
+        #scores h2, #challenge h2 { font-size: 19px; }
+        :is(#scores, #challenge) p { margin: 6px 0; line-height: 1.4; }
+        :is(#scores, #challenge) .row { display: flex; gap: 8px; margin: 10px 0; }
+        :is(#scores, #challenge) :is(button, input) {
             padding: 9px 12px;
             border: 1px solid rgba(255, 255, 255, 0.3);
             border-radius: 7px;
@@ -193,9 +196,9 @@
             font-size: 16px;
         }
 
-        #scores input { flex: 1; min-width: 0; -webkit-user-select: text; user-select: text; }
-        #scores button { cursor: pointer; }
-        #scores button.on, #scores button.main { background: #2f7d3b; }
+        :is(#scores, #challenge) input { flex: 1; min-width: 0; -webkit-user-select: text; user-select: text; }
+        :is(#scores, #challenge) button { cursor: pointer; }
+        :is(#scores, #challenge) :is(.on, .main) { background: #2f7d3b; }
         #scores table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
         #scores td { padding: 7px 4px; border-top: 1px solid rgba(255, 255, 255, 0.14); overflow-wrap: anywhere; }
         #scores td:nth-child(3), #scores td:nth-child(4) { text-align: right; white-space: nowrap; }
@@ -510,6 +513,7 @@
             <button id="race-btn" type="button">Race</button>
             <button id="scores-btn" type="button" hidden>Scores</button>
             <label>Ghost <select id="ghost-pilot"></select></label>
+            <button id="challenge-btn" type="button" hidden>Challenge a friend</button>
             <ol id="race-gaps"></ol>
         </div>
         <div id="big-note" role="status"></div>
@@ -615,11 +619,31 @@
             </div>
             <div>
                 <button id="restart-btn">Restart</button>
+                <button id="end-challenge-btn" type="button" hidden>Challenge a friend</button>
                 <button id="end-scores-btn" type="button" hidden>Scores</button>
             </div>
         </div>
 
         <button id="tilt-btn" type="button" hidden>Steer by tilting</button>
+
+        <div id="challenge" hidden>
+            <div role="dialog" aria-labelledby="challenge-title">
+                <h2 id="challenge-title"></h2>
+                <p id="challenge-text"></p>
+                <div id="challenge-send">
+                    <div class="row"><input type="text" id="challenge-name" maxlength="16" placeholder="Your name" aria-label="Your name" autocomplete="off"></div>
+                    <div class="row">
+                        <button type="button" id="challenge-share" class="main">Share</button>
+                        <button type="button" id="challenge-copy">Copy link</button>
+                    </div>
+                </div>
+                <p id="challenge-status" role="status"></p>
+                <div class="row">
+                    <button type="button" id="challenge-accept" class="main">Race</button>
+                    <button type="button" id="challenge-close">Close</button>
+                </div>
+            </div>
+        </div>
 
         <div id="scores" hidden>
             <div role="dialog" aria-labelledby="scores-title">
@@ -3364,13 +3388,13 @@
         }
 
         // Put the plane on the autopilot's line at the start of the canyon.
-        function resetFlight() {
+        function resetFlight(z = 0) {
             autopilotThrottle = 1;
             human = null;
             resetAutopilotPath();
-            Object.assign(flight, newFlightState());
-            updateAutopilotPath(0);
-            const p = samplePath(0);
+            Object.assign(flight, newFlightState(), { z });
+            updateAutopilotPath(z);
+            const p = samplePath(z);
             flight.x = p.x;
             flight.y = p.y;
             flight.heading = Math.atan(p.slope);
@@ -5751,7 +5775,7 @@
         let tuning = {};
         function planeStats(key = CONFIG.plane) {
             const { speed, roll } = FIGHTERS[key] || RAPTOR;
-            return { speed, roll, ...tuning[key] };
+            return { speed, roll, ...tuning[key], ...(challenge?.plane === key && challenge.stats) };
         }
         function planeSpeed() {
             return planeStats().speed;
@@ -5881,9 +5905,14 @@
 
         // Fly somewhere else: new rock, new light off it, from the start.
         function chooseCanyon(key) {
+            leaveChallenge();
+            remember('canyon-type', key);
+            showCanyon(key);
+        }
+
+        function showCanyon(key) {
             CONFIG.canyon = key;
             document.getElementById('canyon-type').value = key;
-            try { localStorage.setItem('canyon-type', key); } catch { /* storage blocked */ }
             columnCache = null;
             createRockMaterial();
             updateSkybox();
@@ -5912,6 +5941,7 @@
         // The player's choice: remembered for the next visit. If the new plane does
         // not fit where the old one was, or the old one is wrecked, start afresh.
         function choosePlane(key) {
+            leaveChallenge();
             setPlane(key);
             try { localStorage.setItem('canyon-plane', key); } catch { /* storage blocked */ }
             replanAutopilotPath(true);
@@ -5922,6 +5952,7 @@
         // How big the planes are against the world, and whether trees and boulders are
         // there at all: this visitor's own settings, remembered for the next visit.
         function choosePlaneSize(size) {
+            leaveChallenge();
             CONFIG.planeSize = size;
             showWorldSettings();
             remember('canyon-plane-size', size);
@@ -5932,6 +5963,7 @@
         }
 
         function chooseObjects(on) {
+            leaveChallenge();
             CONFIG.objects = on;
             showWorldSettings();
             remember('canyon-objects', on ? 'on' : 'off');
@@ -5974,6 +6006,8 @@
             CONFIG.planeSize = 1.5;
             CONFIG.objects = false;
             try {
+                CONFIG.turnLoss = 0.4;
+                CONFIG.climbLoss = 0.1;
                 CONFIG.seed = localStorage.getItem('canyon-seed') === 'daily' ? 'daily' : CONFIG.seed;
                 CONFIG.ghost = localStorage.getItem('canyon-ghost') || CONFIG.ghost;
                 for (const [id, key] of Object.entries(LOSSES)) {
@@ -6713,12 +6747,18 @@
         let canyonId = null;
         function rollCanyon() {
             if (CONFIG.seed === 'same' && canyonId) return;
-            canyonId = CONFIG.seed === 'daily' ? `${today()} ${CONFIG.canyon}` : `random ${Math.random()}`;
+            seedCanyon(CONFIG.seed === 'daily' ? `${today()} ${CONFIG.canyon}` : `random ${Math.floor(Math.random() * 2 ** 32).toString(36)}`);
+        }
+
+        function seedCanyon(id) {
+            canyonId = id;
+            columnCache = null;
             noise = new SimplexNoise(seedFrom(canyonId + ' rock'));
             pathNoise = new SimplexNoise(seedFrom(canyonId + ' course'));
         }
 
         function chooseSeed(mode) {
+            leaveChallenge();
             CONFIG.seed = mode;
             remember('canyon-seed', mode);
             recallWorldSettings();      // the canyon of the day overrides some
@@ -6741,13 +6781,13 @@
             }
         }
 
-        function restartGame(racing = false) {
+        function restartGame(racing = false, from = 0) {
             endRun();
             if (racing) leadIn = { z: 0 };      // who flies first decides the starting line
             // Reset state
             score = 0;
             gameOver = false;
-            playerZ = 0;
+            playerZ = from;
 
             // Clear bullets
             bullets.forEach(b => scene.remove(b));
@@ -6759,7 +6799,7 @@
             regenerateCanyon();
 
             // Line up with the (possibly new) canyon before the first frame.
-            resetFlight();
+            resetFlight(from);
             poseAircraft();
             cameraFresh = true;
             recenterTilt();
@@ -7042,6 +7082,7 @@
         // The pilots on offer as [key, label]. Players only fly in the canyon of the day.
         function ghostChoices() {
             const list = Object.entries(RIVALS).map(([key, r]) => [key, r.label]);
+            if (challenge) list.unshift(['challenge', challenge.ghost.label]);
             if (isDaily() && onSite) {
                 list.push(['best', "Today's best"], ['own', 'My best']);
                 if (chosenGhost?.key === boardNow().key) list.push(['picked', chosenGhost.name]);
@@ -7073,6 +7114,8 @@
             score = 0;
             const start = { ...flight };
             run = { ...boardNow(), t: 0, samples: [], start, from: start, finished: false, daily: isDaily(), course: courseLength() };
+            run.stops = run.daily || !!challenge;      // at the finish line, for the result
+            offerChallenge(null);
             buildGate();
             addGhost();
             bigNote('Go!');
@@ -7087,7 +7130,7 @@
             const player = choice in RIVALS ? null : await playerGhost;
             if (run !== mine || mine.finished) return;
             if (player) {
-                ghosts.push({ ...player, shift: mine.start.z });
+                ghosts.push({ ...player, shift: mine.start.z, dx: mine.start.x - player.track[0].x, dy: mine.start.y - player.track[0].y });
             } else {
                 // Nobody has flown here yet: then it is the Ace.
                 const pilot = RIVALS[choice] || RIVALS.ace;
@@ -7135,7 +7178,8 @@
             if (run.finished || crashPoint >= 0) note(end);
             run.t = run.finished ? end : run.t + delta;
             run.from = { ...flight };
-            if (run.finished && !run.daily) {       // and the flight goes on
+            if (run.finished) offerChallenge(describeFlight());
+            if (run.finished && !run.stops) {       // and the flight goes on
                 const mine = run;
                 bigNote(`${run.t.toFixed(2)} s`, againstGhost());
                 setTimeout(() => { if (run === mine) endRun(); }, 5000);
@@ -7287,6 +7331,12 @@
                 const over = at > g.track.length - 1;      // finished, or crashed
                 const pose = between(g.track[Math.max(0, i)], g.track[Math.max(0, i) + 1] || g.track[0], THREE.MathUtils.clamp(at - i, 0, 1));
                 pose.z += g.shift;
+                if (g.dx !== undefined) {
+                    // It came to the line a little differently: out of this plane, then over to its own course.
+                    const ease = 1 - smoothstep(0, 2.5, run?.t || 0);
+                    pose.x += g.dx * ease;
+                    pose.y += g.dy * ease;
+                }
                 const away = Math.hypot(pose.x - flight.x, pose.y - flight.y, pose.z - flight.z);
                 g.mesh.visible = show && !over;
                 g.mesh.position.set(pose.x, pose.y, pose.z);
@@ -7360,6 +7410,12 @@
             el('end-hint').hidden = finished;
             el('end-time').hidden = !finished;
             el('end-time').textContent = finished ? `Time: ${run.t.toFixed(2)} s, ${againstGhost()}` : '';
+            if (finished && challenge && ghostChoice() === 'challenge') {
+                const won = run.t < challenge.ghost.time;
+                el('end-title').textContent = won ? 'YOU WIN!' : 'NOT YET!';
+                if (!won) el('end-title').style.color = '#ffc23d';
+            }
+            el('end-challenge-btn').hidden = !finished;
             raceAgain = !!(run || leadIn);
             el('restart-btn').textContent = raceAgain ? 'Race again' : 'Restart';
             bigNote('');
@@ -7533,12 +7589,15 @@
                 if (!tilt.on) return;       // the button says why
             }
             setAutopilotMode('off');
-            if (gameOver || isDaily()) restartGame(true);
+            const approach = 50 * planeSpeed() * COUNTDOWN;
+            const afresh = gameOver || isDaily() || !!challenge;
+            if (afresh) restartGame(true, challenge ? challenge.start + approach : 0);
             else endRun();
-            leadIn = { z: flight.z - 50 * planeSpeed() * COUNTDOWN };
-            replanAutopilotPath(!isDaily());
+            leadIn = { z: flight.z - approach };
+            if (!afresh) replanAutopilotPath(true);
             const choice = ghostChoice();
-            playerGhost = choice in RIVALS || choice === 'none' ? null : findPlayerGhost(choice).catch(() => null);
+            playerGhost = choice in RIVALS || choice === 'none' ? null
+                : choice === 'challenge' ? Promise.resolve(challenge.ghost) : findPlayerGhost(choice).catch(() => null);
         }
 
         function setupRace() {
@@ -7571,6 +7630,7 @@
                 e.target.blur();
             });
             const setLoss = (id, value) => {
+                leaveChallenge();
                 CONFIG[LOSSES[id]] = value;
                 remember(`canyon-${id}`, value);
                 if (run || leadIn) endRun();    // one set of rules per race
@@ -7581,7 +7641,277 @@
                 el(id).addEventListener('change', (e) => e.target.blur());
             }
             press('real-physics', () => { for (const id in LOSSES) setLoss(id, 1); });
+            setupChallenge(press);
             showRaceMenu();
+        }
+
+        // --- Challenges: a flight inside a link ---
+        // The link holds all it takes to race: which canyon, which plane under which rules,
+        // and the flight itself. Nothing is kept on a server. After "#c=" comes, in base64url:
+        //   byte    version
+        //   byte    length of the head, then the head: fields in HEAD order, joined by "|"
+        //   bits    the flight, see packTrack
+        const LINK_VERSION = 1;
+        const KNOT = 0.3;                                   // seconds between control points
+        const GRAIN = { x: 0.2, y: 0.2, z: 0.5 };           // what they are rounded to
+        const HEAD = ['rules', 'canyon', 'seed', 'plane', 'size', 'objects', 'start', 'time', 'name'];
+        let challenge = null;       // the one being flown: { plane, stats, start, ghost }
+        let flown = null;           // the last finished race, ready to send
+
+        // Cubic B-spline over evenly spaced control points: weights of the four that
+        // matter at f (0 to 1) between two knots, and their first two derivatives.
+        const splineAt = [
+            (f) => [(1 - f) ** 3 / 6, (3 * f ** 3 - 6 * f * f + 4) / 6, (-3 * f ** 3 + 3 * f * f + 3 * f + 1) / 6, f ** 3 / 6],
+            (f) => [-((1 - f) ** 2) / 2, (3 * f * f - 4 * f) / 2, (-3 * f * f + 2 * f + 1) / 2, f * f / 2],
+            (f) => [1 - f, 3 * f - 2, 1 - 3 * f, f]
+        ];
+        const spanCount = (time) => Math.max(4, Math.round(time / KNOT));
+
+        // The control points whose curve runs closest to the values (least squares).
+        function fitSpline(times, values, time) {
+            const spans = spanCount(time);
+            const n = spans + 3;
+            const A = Array.from({ length: n }, () => [1e-6, 0, 0, 0]);     // the diagonal and three above
+            const b = new Array(n).fill(0);
+            times.forEach((t, s) => {
+                const u = t / time * spans;
+                const i = Math.min(Math.floor(u), spans - 1);
+                const w = splineAt[0](u - i);
+                const heavy = s === 0 || s === times.length - 1 ? 30 : 1;   // both ends have to fit
+                for (let p = 0; p < 4; p++) {
+                    b[i + p] += heavy * w[p] * values[s];
+                    for (let q = p; q < 4; q++) A[i + p][q - p] += heavy * w[p] * w[q];
+                }
+            });
+            for (let i = 0; i < n; i++) {
+                for (let d = 1; d < 4 && i + d < n; d++) {
+                    const m = A[i][d] / A[i][0];
+                    for (let e = d; e < 4; e++) A[i + d][e - d] -= m * A[i][e];
+                    b[i + d] -= m * b[i];
+                }
+            }
+            for (let i = n - 1; i >= 0; i--) {
+                for (let d = 1; d < 4 && i + d < n; d++) b[i] -= A[i][d] * b[i + d];
+                b[i] /= A[i][0];
+            }
+            return b;
+        }
+
+        // For x, y and z in turn: 4 bits k, the first two control points in 24 bits, then how
+        // far each next one is from the straight line through the two before it. Those are
+        // small numbers: n is written as n >> k ones, a zero, and its last k bits (Rice code).
+        function packTrack(samples, time) {
+            const bits = [];
+            const put = (value, count) => { for (let i = count - 1; i >= 0; i--) bits.push((value >> i) & 1); };
+            const times = samples.map((_, i) => Math.min(i / TRACK_HZ, time));
+            for (const axis of ['x', 'y', 'z']) {
+                const from = axis === 'z' ? samples[0].z : 0;
+                const c = fitSpline(times, samples.map((s) => s[axis] - from), time).map((v) => Math.round(v / GRAIN[axis]));
+                const rest = c.slice(2).map((v, i) => v - 2 * c[i + 1] + c[i]).map((v) => (v < 0 ? -2 * v - 1 : 2 * v));
+                const size = (k) => rest.reduce((sum, v) => sum + (v >> k) + 1 + k, 0);
+                let k = 0;
+                while (k < 15 && size(k + 1) < size(k)) k++;
+                put(k, 4);
+                put(c[0], 24);
+                put(c[1], 24);
+                for (const v of rest) {
+                    for (let i = v >> k; i > 0; i--) bits.push(1);
+                    bits.push(0);
+                    put(v, k);
+                }
+            }
+            const bytes = new Uint8Array(Math.ceil(bits.length / 8));
+            bits.forEach((bit, i) => { bytes[i >> 3] |= bit << (7 - (i & 7)); });
+            return bytes;
+        }
+
+        function unpackTrack(bytes, time) {
+            let at = 0;
+            const bit = () => {
+                if (at >= bytes.length * 8) throw new Error('the link is cut off');
+                return (bytes[at >> 3] >> (7 - (at++ & 7))) & 1;
+            };
+            const get = (count) => { let v = 0; while (count-- > 0) v = v * 2 + bit(); return v; };
+            const spans = spanCount(time);
+            const points = {};
+            for (const axis of ['x', 'y', 'z']) {
+                const k = get(4);
+                const c = [get(24) << 8 >> 8, get(24) << 8 >> 8];
+                while (c.length < spans + 3) {
+                    let v = 0;
+                    while (bit()) v++;
+                    v = v * 2 ** k + get(k);
+                    c.push((v % 2 ? -(v + 1) / 2 : v / 2) + 2 * c.at(-1) - c.at(-2));
+                }
+                points[axis] = c.map((v) => v * GRAIN[axis]);
+            }
+            const track = [];
+            for (let i = 0; ; i++) {
+                const t = Math.min(i / TRACK_HZ, time);
+                const u = t / time * spans;
+                const j = Math.min(Math.floor(u), spans - 1);
+                const [p, v, a] = splineAt.map((weigh, order) => {
+                    const w = weigh(u - j);
+                    const out = {};
+                    for (const axis in points) out[axis] = w.reduce((sum, q, n) => sum + q * points[axis][j + n], 0) * (spans / time) ** order;
+                    return out;
+                });
+                // How it was turned follows from the curve: lift makes every bend, and lift
+                // points out of the top of the plane.
+                const ground = Math.hypot(v.x, v.z);
+                const gamma = Math.atan2(v.y, ground);
+                const turn = (a.x * v.z - v.x * a.z) / ground ** 2;
+                const rise = (a.y * ground - v.y * (v.x * a.x + v.z * a.z) / ground) / (ground ** 2 + v.y ** 2);
+                const roll = Math.atan2(-turn * Math.cos(gamma), Math.max(0.25, rise + FLIGHT.G * Math.cos(gamma)));
+                const pose = { ...p, gamma, heading: Math.atan2(-v.x, -v.z), roll: THREE.MathUtils.clamp(roll, -FLIGHT.MAX_BANK, FLIGHT.MAX_BANK) };
+                if (!SAMPLE_KEYS.every((key) => Number.isFinite(pose[key]))) throw new Error('not a flight');
+                track.push(pose);
+                if (t >= time) return track;
+            }
+        }
+
+        // The race just finished, in the words of the link.
+        function describeFlight() {
+            return { head: { rules: run.rules, canyon: CONFIG.canyon, seed: canyonId, plane: CONFIG.plane, size: CONFIG.planeSize,
+                objects: CONFIG.objects ? 1 : 0, start: +run.start.z.toFixed(1), time: +run.t.toFixed(3) }, samples: run.samples };
+        }
+
+        function challengeLink(name) {
+            const head = new TextEncoder().encode(HEAD.map((key) => (key === 'name' ? name : flown.head[key])).join('|'));
+            const track = packTrack(flown.samples, flown.head.time);
+            let text = String.fromCharCode(LINK_VERSION, head.length);
+            for (const byte of [...head, ...track]) text += String.fromCharCode(byte);
+            const page = onSite ? 'https://lloyd.studio/apps/canyon/index%20%285%29.html' : location.href.split('#')[0];
+            return `${page}#c=${btoa(text).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')}`;
+        }
+
+        // What a link holds. Links come from anyone, so nothing in it is taken on trust.
+        function readChallenge(code) {
+            const bytes = Uint8Array.from(atob(code.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
+            if (bytes[0] !== LINK_VERSION) return null;
+            const fields = new TextDecoder().decode(bytes.subarray(2, 2 + bytes[1])).split('|');
+            const head = Object.fromEntries(HEAD.map((key, i) => [key, fields[i]]));
+            const rules = /^(\d+)-(\d+)-([\d.]+)-(\d+)-t([\d.]+)-c([\d.]+)$/.exec(head.rules);
+            const [revision, course, speed, roll, turnLoss, climbLoss] = rules.slice(1).map(Number);
+            const [size, start, time] = [head.size, head.start, head.time].map(Number);
+            const within = (v, min, max) => v >= min && v <= max;
+            if (revision !== COURSE_REVISION || !Object.hasOwn(TERRAINS, head.canyon) || !planeKeys().includes(head.plane)) return null;
+            if (!within(speed, 0.5, 10) || !within(roll, 40, 400) || !within(turnLoss, 0, 3) || !within(climbLoss, 0, 2)
+                || !within(size, 0.5, 2.5) || !within(start, -1e6, 0) || !within(time, 3, TRACK_SECONDS) || !within(course, 1000, 40000)
+                || !/^[\w .-]{1,40}$/.test(head.seed)) throw new Error('not a challenge');
+            const name = cleanName(head.name || '') || 'A friend';
+            return { plane: head.plane, stats: { speed, roll }, start, canyon: head.canyon, seed: head.seed, size, objects: head.objects === '1',
+                turnLoss, climbLoss, ghost: { label: name, mark: '#ff8fd0', time, track: unpackTrack(bytes.subarray(2 + bytes[1]), time) } };
+        }
+        const cleanName = (name) => name.replace(/[^\p{L}\p{N} ._'-]/gu, '').trim().slice(0, 16);
+
+        // Set the game up as it was for whoever sent it, for now only: nothing is remembered.
+        function enterChallenge(c) {
+            challenge = c;
+            Object.assign(CONFIG, { seed: 'same', planeSize: c.size, objects: c.objects, turnLoss: c.turnLoss, climbLoss: c.climbLoss, ghost: 'challenge' });
+            seedCanyon(c.seed);
+            setPlane(c.plane);
+            showCanyon(c.canyon);
+            showWorldSettings();
+            // If the canyons were changed since, the flight now leads through rock.
+            let inside = 0;
+            for (const p of c.ghost.track) {
+                const z = p.z + c.start;
+                const { center } = canyonColumn(z);
+                if (p.x > center + getWallOffset(z, p.y, 1) + 1 || p.x < center - getWallOffset(z, p.y, -1) - 1) inside++;
+            }
+            return inside < 3;
+        }
+
+        // Any other choice of canyon, plane or rules goes back to the player's own settings.
+        function leaveChallenge() {
+            if (!challenge) return;
+            challenge = null;
+            history.replaceState(null, '', location.pathname + location.search);
+            CONFIG.seed = 'random';
+            recallWorldSettings();
+            setPlane(CONFIG.plane);
+            restartGame();
+        }
+
+        function offerChallenge(flight) {
+            flown = flight;
+            document.getElementById('challenge-btn').hidden = !flown;
+        }
+
+        const planeName = (key) => [...document.getElementById('plane').options].find((o) => o.value === key).textContent;
+        let pausedBeforeChallenge = false;
+        function openChallenge(title, text, { send = false, accept = false } = {}) {
+            const el = (id) => document.getElementById(id);
+            if (el('challenge').hidden) pausedBeforeChallenge = paused;
+            paused = send;      // an incoming one shows its canyon while the autopilot flies
+            el('challenge-title').textContent = title;
+            el('challenge-text').textContent = text;
+            el('challenge-status').textContent = '';
+            el('challenge-send').hidden = !send;
+            el('challenge-accept').hidden = !accept;
+            el('challenge-share').hidden = !navigator.share;
+            el('challenge-copy').classList.toggle('main', !navigator.share);
+            el('challenge').hidden = false;
+        }
+
+        function setupChallenge(press) {
+            const el = (id) => document.getElementById(id);
+            const close = () => {
+                el('challenge').hidden = true;
+                paused = pausedBeforeChallenge;
+            };
+            const open = () => {
+                el('challenge-name').value = recall('canyon-challenge-name') || playerName();
+                const { time, plane } = flown.head;
+                openChallenge('Challenge a friend', `The link holds your flight: ${time.toFixed(2)} s in the ${planeName(plane)}. `
+                    + 'Whoever opens it races your ghost in the same canyon.', { send: true });
+            };
+            const prepare = () => {
+                const name = cleanName(el('challenge-name').value);
+                remember('canyon-challenge-name', name);
+                return challengeLink(name);
+            };
+            press('challenge-btn', open);
+            press('end-challenge-btn', open);
+            press('challenge-close', close);
+            press('challenge-accept', () => {
+                close();
+                startRace();
+            });
+            press('challenge-share', () => {
+                const text = `I flew this canyon in ${flown.head.time.toFixed(2)} s in the ${planeName(flown.head.plane)}. Race my ghost:`;
+                navigator.share({ title: 'Canyon Flight', text, url: prepare() }).catch((e) => {
+                    if (e.name !== 'AbortError') el('challenge-status').textContent = 'Sharing did not work. Copy the link instead.';
+                });
+            });
+            press('challenge-copy', async () => {
+                const link = prepare();
+                try {
+                    await navigator.clipboard.writeText(link);
+                    el('challenge-status').textContent = 'Link copied.';
+                } catch {
+                    el('challenge-status').textContent = 'Copying is blocked here.';
+                }
+            });
+            window.addEventListener('hashchange', () => { if (location.hash.startsWith('#c=')) location.reload(); });
+
+            if (!location.hash.startsWith('#c=')) return;
+            let c = null;
+            try {
+                c = readChallenge(location.hash.slice(3));
+            } catch {
+                openChallenge('This link is incomplete', 'Part of the challenge is missing. Ask for the link again, and copy all of it.');
+                return;
+            }
+            if (c && enterChallenge(c)) {
+                const { label, time } = c.ghost;
+                const canyon = TERRAINS[c.canyon].label.toLowerCase();
+                openChallenge(`${label} challenges you`, `${label} flew this ${canyon} in ${time.toFixed(2)} s in the ${planeName(c.plane)}. Can you beat that?`, { accept: true });
+            } else {
+                leaveChallenge();
+                openChallenge('This canyon has changed', 'The game was changed after this challenge was sent, so it can no longer be raced.');
+            }
         }
 
         // ---------------------------------------------------------------------
@@ -7955,7 +8285,7 @@
             });
             // Typing a comment must not fly the plane.
             for (const type of ['keydown', 'keyup']) {
-                document.addEventListener(type, (e) => { if (lab || e.target.id === 'player-name') e.stopImmediatePropagation(); }, true);
+                document.addEventListener(type, (e) => { if (lab || e.target.type === 'text') e.stopImmediatePropagation(); }, true);
             }
             // A tap marks a spot; anything longer or moving turns the plane.
             let down = null;
@@ -7998,7 +8328,7 @@
                 updateScore(delta);
                 updateCounter();
                 if (crashPoint >= 0) triggerDeath();
-                else if (run?.finished && run.daily) crossLine();
+                else if (run?.finished && run.stops) crossLine();
                 else if (leadIn) countDown();
                 updateCollisionShape();
             }

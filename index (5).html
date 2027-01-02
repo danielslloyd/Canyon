@@ -2275,7 +2275,7 @@
             visibleSegments: 25,
             lodLevel: 12,
             canyon: 'desert',       // key into TERRAINS
-            plane: 'f22',           // 'f22' or a key into FIGHTERS
+            plane: 'f22',           // a key into FIGHTERS, or OLD_F22
             planeSize: 1.5,         // size of every plane against the world
             objects: false,         // trees and boulders
             timeOfDay: 'morning',
@@ -2298,6 +2298,7 @@
         let paused = false;
 
         // Three.js components
+        // The old F-22 (see OLD_F22), and nothing else here, needs this credit:
         // This work is based on "F22 (Remaster)" (https://sketchfab.com/3d-models/f22-remaster-bf6df655e73e4d4b9deac6cfee85564c) by CreaDX (https://sketchfab.com/CreaDX) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
         let scene, camera, renderer;
         let aircraft, aircraftGroup;
@@ -4909,7 +4910,7 @@
         }
 
         // --- Fighters modelled in code ------------------------------------------
-        // Everything but the F-22 is built here from a few lofted parts, in the same
+        // Every plane but the old F-22 is built here from a few lofted parts, in the same
         // flat-coloured low-poly style. Units are metres: x to the right wing, y up,
         // z from the nose (0) back to the tail. buildFighter scales and centres it.
         const FIGHTER_GLASS = new THREE.MeshStandardMaterial({
@@ -5667,6 +5668,52 @@
                 k.mark('redStar', fin, 1.75, 0.5, { t: 0.045, upright: true });
                 k.fin(deep, [[-1.25, 2.16, 16.6, 17.6], [-0.1, 2.16, 15.8, 17.8]], { pair: true, t: 0.05 });
             } },
+            f22: { era: 'Modern', name: 'F-22 Raptor', size: [18.92, 13.56], speed: 7.2, roll: 345, build(k) {
+                // Shaped after the US Navy's orthographic views, which are in the public domain:
+                // https://www.dvidshub.net/image/9081649/f-22-raptor-top-orthographic-view
+                const [grey, dark, belly, edge] = [0x747a7e, 0x5f6568, 0x63686b, 0x8f9598];
+                // Right half of the nose: half width w, top, chine at mid, and a V down to low.
+                const nose = (z, w, top, mid, low) => [z, [[0, top], [0.3 * w, top - (top - mid) * 0.04], [0.72 * w, mid + (top - mid) * 0.62], [0.9 * w, mid + (top - mid) * 0.28], [w, mid],
+                    [w, mid], [0.86 * w, mid + (low - mid) * 0.27], [0.7 * w, mid + (low - mid) * 0.57], [0.5 * w, mid + (low - mid) * 0.9], [0.3 * w, low], [0, low]]];
+                // One skin from the nose to the engines. Behind z 7 it takes in the intake
+                // trunks, and from z 8.48 to 15.62 its edge is the wing's own root section.
+                k.loft([...Array(3).fill(0x7f8589), ...Array(14).fill(grey)], [
+                    nose(0, 0.02, 0.02, 0, -0.02), nose(0.5, 0.24, 0.18, 0.02, -0.16), nose(1.08, 0.45, 0.36, 0.05, -0.28), nose(1.56, 0.57, 0.49, 0.08, -0.38),
+                    nose(2.13, 0.66, 0.61, 0.12, -0.48), nose(3.47, 0.8, 0.78, 0.19, -0.66), nose(4.75, 0.86, 0.98, 0.25, -0.77), nose(5.6, 0.87, 1.2, 0.27, -0.83), nose(6.6, 0.87, 1.08, 0.27, -0.88),
+                    [7, [[0, 1], [0.28, 0.97], [0.62, 0.74], [1.3, 0.45], [2.02, 0.13], [2.02, 0.13], [1.9, -0.12], [1.6, -0.42], [1.28, -0.84], [1.1, -0.88], [0, -0.88]]],
+                    [8.48, [[0, 0.82], [0.3, 0.81], [0.7, 0.7], [1.35, 0.44], [2.165, 0.1], [2.165, 0.1], [1.93, -0.15], [1.6, -0.43], [1.28, -0.84], [1.1, -0.88], [0, -0.88]]],
+                    [10.265, [[0, 0.76], [0.3, 0.76], [0.75, 0.7], [1.4, 0.47], [2.165, 0.28], [2.165, -0.08], [1.95, -0.2], [1.6, -0.45], [1.28, -0.84], [1.1, -0.88], [0, -0.88]]],
+                    [13.121, [[0, 0.66], [0.3, 0.68], [0.75, 0.68], [1.4, 0.48], [2.165, 0.28], [2.165, -0.08], [1.95, -0.2], [1.6, -0.43], [1.28, -0.78], [1.08, -0.82], [0, -0.82]]],
+                    [14.4, [[0, 0.5], [0.3, 0.57], [0.68, 0.61], [1.3, 0.46], [2.165, 0.188], [2.165, 0.012], [1.95, -0.14], [1.6, -0.37], [1.25, -0.67], [1.05, -0.72], [0, -0.72]]],
+                    [15.62, [[0, 0.36], [0.28, 0.46], [0.65, 0.52], [1.15, 0.42], [2.165, 0.1], [2.165, 0.1], [1.9, -0.06], [1.6, -0.27], [1.2, -0.52], [1, -0.57], [0, -0.55]]]
+                ], { b: belly, from: 6, back: dark });
+                k.canopy([[2.35, 0.62, 0.05, 0.04], [2.95, 0.68, 0.32, 0.33], [3.46, 0.74, 0.44, 0.57], [3.96, 0.78, 0.48, 0.66], [4.6, 0.82, 0.48, 0.59], [5.3, 0.92, 0.34, 0.37], [5.75, 1.12, 0.05, 0.08]]);
+                // Intakes: diamonds leaning in with the nose. The upper lip sweeps back like the
+                // wing, and the lower one runs to a corner of its own. The last ring lies in the skin.
+                k.duct(grey, [
+                    [[0.86, 0.25, 4.76], [1.38, 0.19, 5.22], [1.9, 0.11, 5.68], [1.55, -0.32, 5.86], [1.2, -0.76, 6.03], [1.08, -0.8, 6], [0.5, -0.72, 5.42]],
+                    [[0.62, 0.74, 7], [1.3, 0.45, 7], [2.02, 0.13, 7], [1.6, -0.42, 7], [1.28, -0.84, 7], [1.1, -0.88, 7], [0.4, -0.88, 7]]
+                ], { pair: true, mouth: 0.6, b: belly, under: [2, 3, 4, 5] });
+                // Beams outside the engines carry the tail, and end in the tailplanes' own line.
+                k.duct(grey, [
+                    [[1.13, 0.41, 15.5], [1.5, 0.29, 15.5], [1.95, 0.14, 15.5], [1.6, -0.26, 15.5], [1.13, -0.52, 15.5]],
+                    [[1.13, 0.06, 17.4], [1.5, 0.06, 17.74], [1.95, 0.03, 18.15], [1.6, -0.02, 17.83], [1.13, -0.04, 17.4]]
+                ], { pair: true, b: belly, under: [2, 3] });
+                // Flat nozzles: a pointed flap above and below each glowing slot.
+                for (const up of [1, -1]) {
+                    const flap = (d) => [[0.17, 0.42, 15.4], [1.14, 0.42, 15.4], [1.14, 0.29, 16.25], [0.65, 0.2, 16.7], [0.17, 0.29, 16.25]]
+                        .map(([x, y, z]) => [x, -0.03 + up * (y - d), z]);
+                    k.duct(0x45484b, [flap(0), flap(0.05)], { pair: true, back: 0x2c2d30 });
+                }
+                k.body(0x1a1b1d, [[15.5, -0.03, 0.47, 0.34], [16.1, -0.03, 0.47, 0.27]], { x: 0.65, pair: true, n: 4, sq: 1000 });
+                k.body(0, [[16.08, -0.03, 0.4, 0.15], [16.12, -0.03, 0.4, 0.15]], { x: 0.65, pair: true, n: 4, sq: 1000, to: k.glow });
+                k.body(dark, [[14.9, -0.05, 0.16, 0.45], [16.3, -0.03, 0.16, 0.28], [17.3, 0, 0.15, 0.1], [17.45, 0, 0.03, 0.05]], { n: 4, sq: 1000, b: belly });
+                const w = [[2.165, 0.1, 8.48, 15.62], [2.985, 0.08, 9.215, 15.37], [5.885, 0, 11.81, 14.49], [6.6, -0.08, 12.45, 13.85], [6.775, -0.1, 12.61, 13.69]];
+                k.wing([grey, grey, grey, edge], w, { b: belly, t: 0.0504 });
+                k.mark('usaGrey', w, 4.9, 0.5, { where: 'left', t: 0.0504 });
+                k.wing([grey, grey, edge], [[1.9, -0.01, 14.79, 18.1], [2.795, -0.01, 15.59, 18.92], [4.25, -0.01, 16.89, 18.42], [4.405, -0.01, 17.03, 18.37]], { b: belly, t: 0.04 });
+                k.fin([grey, grey, edge], [[0, 1.42, 12.85, 17.08], [0.5, 1.68, 13.1, 16.85], [2.95, 2.9, 14.3, 15.75], [3.12, 2.985, 14.38, 15.67]], { pair: true, t: 0.045 });
+            } },
             f35: { era: 'Modern', name: 'F-35 Lightning II', size: [15.7, 10.7], speed: 5.6, roll: 290, build(k) {
                 const [grey, belly, edge] = [0x636c6a, 0x505755, 0x7d8683];
                 // Right half of the nose: half width w, top, chine at mid, bottom.
@@ -5837,7 +5884,7 @@
         async function createAircraft() {
             aircraftGroup = new THREE.Group();
 
-            // The F22 is hard-coded into this HTML file: its glTF (with the binary
+            // The old F-22 is hard-coded into this HTML file: its glTF (with the binary
             // buffer inlined as a data URI) lives in the <script id="f22-model-data">
             // block below. It therefore always loads with no external asset files
             // and no web server. The other planes are built in code, see FIGHTERS.
@@ -5891,8 +5938,7 @@
             model.rotation.y = -Math.PI / 2;
             raptor = model;
             const raptorSize = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
-            METRE = raptorSize.z / RAPTOR.size[0];
-            model.scale.z *= METRE * RAPTOR.size[1] / raptorSize.x;     // its own z runs along the wings
+            model.scale.z *= METRE * FIGHTERS.f22.size[1] / raptorSize.x;     // its own z runs along the wings
             raptorScale = model.scale.clone();
 
             aircraftGroup.position.set(0, 25, 0);
@@ -5903,7 +5949,7 @@
             recallWorldSettings();
             let saved = null;
             try { saved = localStorage.getItem('canyon-plane'); } catch { /* storage blocked */ }
-            setPlane(FIGHTERS[saved] ? saved : 'f22');
+            setPlane(FIGHTERS[saved] || saved === OLD_F22 ? saved : 'f22');
         }
 
         // Every plane flies at its own speed (x50 units/s) and rolls at its own rate
@@ -5913,11 +5959,11 @@
         // Since a turn is as quick at any speed, the slow ones also turn tighter.
         // The defaults are in FIGHTERS; `tuning` holds the owner's changes, which
         // lloyd.studio keeps and hands to every player (/api/canyon-planes).
-        const RAPTOR = { speed: 7.2, roll: 345, size: [18.92, 13.56] };
+        // The old F-22 flies just like the new one.
         let tuning = {};
         function planeStats(key = CONFIG.plane) {
-            const { speed, roll } = FIGHTERS[key] || RAPTOR;
-            return { speed, roll, ...tuning[key], ...(challenge?.plane === key && challenge.stats) };
+            const { speed, roll } = FIGHTERS[key] || FIGHTERS.f22;
+            return { speed, roll, ...(tuning[key] || (key === OLD_F22 && tuning.f22)), ...(challenge?.plane === key && challenge.stats) };
         }
         function planeSpeed() {
             return planeStats().speed;
@@ -5989,9 +6035,13 @@
             });
         }
 
-        let raptor = null;          // the F-22 model
+        // The F-22 flown until January 2027: a glTF by CreaDX, who has to be credited.
+        // Kept beside the new one for now. To drop it, remove everything that OLD_F22,
+        // raptor and f22-model-data lead to, and scene.gltf, scene.bin and assets/.
+        const OLD_F22 = 'f22old';
+        let raptor = null;          // its model
         let raptorScale = null;     // and its scale at plane size 1
-        let METRE = 0;              // a real metre of aircraft, in world units, at plane size 1
+        const METRE = 0.55344;      // a real metre of aircraft, in world units, at plane size 1
         let propellers = [];        // spinning parts of the current plane
         const planeKeys = () => [...document.getElementById('plane').options].map((o) => o.value);
 
@@ -6007,7 +6057,7 @@
                 groups[era].appendChild(new Option(name, key));
             };
             for (const key in FIGHTERS) add(FIGHTERS[key].era, key, FIGHTERS[key].name);
-            add('Modern', 'f22', 'F-22 Raptor');
+            add('Modern', OLD_F22, 'F-22 Raptor (old model, by CreaDX)');
         }
 
         // Put another plane on the same flight path. Its own shape decides what it
@@ -6025,8 +6075,8 @@
             }));
             debugCollisionBox = null;
 
-            if (key === 'f22') raptor.scale.copy(raptorScale).multiplyScalar(CONFIG.planeSize);
-            const built = key === 'f22' ? { model: raptor, propellers: [] }
+            if (key === OLD_F22) raptor.scale.copy(raptorScale).multiplyScalar(CONFIG.planeSize);
+            const built = key === OLD_F22 ? { model: raptor, propellers: [] }
                 : buildFighter(FIGHTERS[key], METRE * CONFIG.planeSize);
             propellers = built.propellers;
 
@@ -8273,7 +8323,7 @@
             lab = { key: CONFIG.plane, wasPaused: paused, spots: {}, open: null, model: null, names: {} };
             paused = true;
             try { lab.spots = JSON.parse(localStorage.getItem('canyon-lab')) || {}; } catch { /* none kept */ }
-            for (const key in lab.spots) if (key !== 'f22' && !FIGHTERS[key]) delete lab.spots[key];     // planes since removed
+            for (const key in lab.spots) if (key !== OLD_F22 && !FIGHTERS[key]) delete lab.spots[key];     // planes since removed
 
             lab.scene = new THREE.Scene();
             lab.scene.background = new THREE.Color(0x6f8598);
@@ -8322,7 +8372,7 @@
             lab.scene.remove(lab.model);
             lab.model.traverse((child) => {
                 if (!child.isMesh) return;
-                if (lab.key !== 'f22') child.geometry.dispose();    // the F-22's are the game's own
+                if (lab.key !== OLD_F22) child.geometry.dispose();    // the old F-22's are the game's own
                 child.material.dispose();
             });
             lab.model = null;
@@ -8335,7 +8385,7 @@
             lab.open = null;
             document.getElementById('lab-plane').value = key;
             let model;
-            if (key === 'f22') {
+            if (key === OLD_F22) {
                 model = raptor.clone();
                 model.scale.copy(raptorScale).multiplyScalar(1 / METRE);
                 model.position.set(0, 0, 0);
@@ -8402,7 +8452,7 @@
             }
             const spot = {
                 at: hit.point.toArray().map((v) => +v.toFixed(3)),
-                built: lab.key === 'f22' ? null : lab.model.worldToLocal(hit.point.clone()).toArray().map((v) => +v.toFixed(2)),
+                built: lab.key === OLD_F22 ? null : lab.model.worldToLocal(hit.point.clone()).toArray().map((v) => +v.toFixed(2)),
                 part: hit.object.userData.part?.[hit.faceIndex] || hit.object.name || '',
                 eye: lab.camera.position.toArray().map((v) => +v.toFixed(2)),
                 aim: lab.controls.target.toArray().map((v) => +v.toFixed(2)),

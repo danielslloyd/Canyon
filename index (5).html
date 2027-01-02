@@ -324,6 +324,34 @@
             font-size: 14px;
         }
 
+        #tilt-btn.mouse {
+            bottom: 20px;
+            left: 16px;
+            transform: none;
+            padding: 9px 14px;
+            border-radius: 8px;
+            background: rgba(0, 0, 0, 0.45);
+            font-size: 15px;
+            cursor: pointer;
+        }
+
+        #tilt-btn.mouse.on { background: #2f7d3b; }
+
+        /* Mouse steering: the pointer on this ring is straight and level. */
+        #mouse-ring {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 26px;
+            height: 26px;
+            margin: -13px 0 0 -13px;
+            border: 2px solid rgba(255, 255, 255, 0.45);
+            border-radius: 50%;
+            pointer-events: none;
+        }
+
+        .mouse-steering canvas { cursor: crosshair; }
+
         /* The keyboard hints mean nothing on a phone. */
         @media (pointer: coarse) {
             #instructions {
@@ -624,6 +652,7 @@
             </div>
         </div>
 
+        <div id="mouse-ring" hidden></div>
         <button id="tilt-btn" type="button" hidden>Steer by tilting</button>
 
         <div id="challenge" hidden>
@@ -697,7 +726,7 @@
         </div>
 
         <div id="instructions">
-            <strong>Controls:</strong> W/S - Pitch | A/D - Roll | Space - Shoot | T - Autopilot | G - Aggressiveness | F - Plane | C - Canyon | P - Pause
+            <strong>Controls:</strong> W/S - Pitch | A/D - Roll | M - Mouse steering | T - Autopilot | G - Aggressiveness | F - Plane | C - Canyon | P - Pause
         </div>
     </div>
 
@@ -2209,7 +2238,7 @@
         let scene, camera, renderer;
         let aircraft, aircraftGroup;
         let canyonSegments = [];
-        let bullets = [];
+        // let bullets = [];     // GUN
         let autopilotPathLine = null;
         let canyonCenterLine = null;
         let bestPathLine = null;
@@ -3066,6 +3095,8 @@
         };
 
         let autopilotThrottle = 1;    // share of the requested speed being flown
+        let noBrakes = false;         // once the player has steered, until the next start
+        let handOnStick = false;
 
         // The line the autopilot flies: the straightest curve that still keeps the
         // chosen clearance from the rock (a racing line). It swings wide into bends
@@ -3390,6 +3421,7 @@
         // Put the plane on the autopilot's line at the start of the canyon.
         function resetFlight(z = 0) {
             autopilotThrottle = 1;
+            noBrakes = handOnStick = false;
             human = null;
             resetAutopilotPath();
             Object.assign(flight, newFlightState(), { z });
@@ -6382,6 +6414,7 @@
             }
         }
 
+        /* GUN: taken out for now, to bring back later. Search for GUN for its other parts.
         function createBullet(position, direction) {
             const bulletGeo = new THREE.SphereGeometry(0.3, 4, 4);
             const bulletMat = new THREE.MeshBasicMaterial({ color: 0x00ff00 });
@@ -6393,6 +6426,7 @@
             scene.add(bullet);
             bullets.push(bullet);
         }
+        */
 
         function setupEventListeners() {
             // Keyboard controls
@@ -6427,10 +6461,12 @@
                     chooseCanyon(types[(types.indexOf(CONFIG.canyon) + 1) % types.length]);
                 }
 
+                /* GUN
                 if (e.key === ' ') {
                     e.preventDefault();
                     shootBullet();
                 }
+                */
             });
 
             document.addEventListener('keyup', (e) => {
@@ -6451,7 +6487,7 @@
                 const panel = document.getElementById('controls-panel');
                 panel.hidden = !panel.hidden;
                 e.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
-                e.currentTarget.blur();     // or Space would press it again, not shoot
+                e.currentTarget.blur();     // or Space would press it again
             });
             document.getElementById('show-counter').addEventListener('change', (e) => {
                 document.getElementById('counter').hidden = !e.target.checked;
@@ -6506,6 +6542,7 @@
             });
         }
 
+        /* GUN
         function shootBullet() {
             if (gameOver) return;
 
@@ -6517,6 +6554,7 @@
 
             createBullet(bulletPos, direction);
         }
+        */
 
         // Single place the autopilot mode changes, so the HUD and the throttle
         // can never fall out of step with it.
@@ -6536,6 +6574,7 @@
             document.getElementById('autopilot-mode').value = mode;
             if (mode !== 'off') stopTilt();
             autopilotThrottle = 1;   // hand back full speed on release
+            noBrakes = false;
             updateHUD();
         }
 
@@ -6603,13 +6642,14 @@
 
         // Take however the phone is held now as level flight.
         function recenterTilt() {
+            if (tilt.mouse) return;     // the middle of the picture is level
             tilt.neutral = null;
             tilt.bank = tilt.climb = 0;
         }
 
         function showTiltState(label) {
             const btn = document.getElementById('tilt-btn');
-            btn.textContent = label || (tilt.on ? 'Stop steering' : 'Steer by tilting');
+            btn.textContent = label || (tilt.on ? 'Stop steering' : tilt.phone ? 'Steer by tilting' : 'Steer with the mouse');
             btn.classList.toggle('on', tilt.on);
         }
 
@@ -6669,6 +6709,11 @@
         function stopTilt() {
             if (!tilt.on) return;
             tilt.on = false;
+            if (tilt.mouse) {
+                tilt.mouse = false;
+                document.getElementById('mouse-ring').hidden = true;
+                document.getElementById('game-container').classList.remove('mouse-steering');
+            }
             clearTimeout(tilt.timer);
             window.removeEventListener('deviceorientation', onTilt);
             if (tilt.wakeLock) tilt.wakeLock.release();
@@ -6677,9 +6722,76 @@
             showTiltState();
         }
 
+        // --- The same with a mouse ---
+        // The plane goes where the pointer is: aside of the middle it banks, above it
+        // climbs, below it dives. It flies by the same numbers as a tilted phone.
+        const MOUSE = {
+            REACH: 0.38,        // full stick at this share of the picture's shorter side
+            DEAD: 0.04,         // ignored around the middle, as a share of full stick
+            EASE: 9             // 1/s, how fast the stick follows: takes the jitter out
+        };
+        const pointer = { bank: 0, climb: 0, wanted: false };
+
+        function onPointer(e) {
+            // Level while the pointer is busy with a button or a menu.
+            if (e.type !== 'pointermove' || e.target.closest?.('button, select, input, label, [role=dialog], #controls-panel, #game-over')) {
+                pointer.bank = pointer.climb = 0;
+                return;
+            }
+            const box = document.getElementById('game-container').getBoundingClientRect();
+            const reach = Math.min(box.width, box.height) * MOUSE.REACH;
+            const stick = (off) => {
+                const t = THREE.MathUtils.clamp((Math.abs(off) / reach - MOUSE.DEAD) / (1 - MOUSE.DEAD), 0, 1);
+                return Math.sign(off) * (0.6 * t + 0.4 * t * t);
+            };
+            pointer.bank = stick(e.clientX - box.left - box.width / 2) * TILT.MAX_BANK;
+            pointer.climb = stick(box.top + box.height / 2 - e.clientY) * FLIGHT.MAX_CLIMB;
+        }
+
+        function followPointer(delta) {
+            const ease = 1 - Math.exp(-delta * MOUSE.EASE);
+            tilt.bank += (pointer.bank - tilt.bank) * ease;
+            tilt.climb += (pointer.climb - tilt.climb) * ease;
+        }
+
+        function startMouse() {
+            tilt.modeBefore = CONFIG.autopilotMode === 'off' ? lastAutopilot : CONFIG.autopilotMode;
+            setAutopilotMode('off');
+            tilt.on = tilt.mouse = pointer.wanted = true;
+            tilt.bank = tilt.climb = 0;
+            document.getElementById('mouse-ring').hidden = false;
+            document.getElementById('game-container').classList.add('mouse-steering');
+            showTiltState();
+        }
+
+        // Off again: the autopilot takes over, unless a race is on.
+        function toggleMouse() {
+            if (!tilt.on) return startMouse();
+            pointer.wanted = false;
+            stopTilt();
+            if (!run && !leadIn) setAutopilotMode(tilt.modeBefore);
+        }
+
+        function setupMouse() {
+            const btn = document.getElementById('tilt-btn');
+            btn.hidden = false;
+            btn.classList.add('mouse');
+            showTiltState();
+            btn.addEventListener('click', () => {
+                btn.blur();
+                toggleMouse();
+            });
+            window.addEventListener('pointermove', onPointer);
+            window.addEventListener('blur', onPointer);
+            document.addEventListener('keydown', (e) => {
+                if (e.key.toLowerCase() === 'm' && !e.repeat && !e.ctrlKey && !e.metaKey) toggleMouse();
+            });
+        }
+
         function setupTilt() {
-            const phone = window.matchMedia('(pointer: coarse)').matches;
-            if (!phone || !('DeviceOrientationEvent' in window)) return;
+            tilt.phone = window.matchMedia('(pointer: coarse)').matches;
+            if (!tilt.phone) return setupMouse();
+            if (!('DeviceOrientationEvent' in window)) return;
             const btn = document.getElementById('tilt-btn');
             btn.hidden = false;
             btn.addEventListener('click', () => {
@@ -6789,9 +6901,11 @@
             gameOver = false;
             playerZ = from;
 
+            /* GUN
             // Clear bullets
             bullets.forEach(b => scene.remove(b));
             bullets = [];
+            */
 
             rollCanyon();
 
@@ -6901,10 +7015,17 @@
             const pos = aircraft.position;
             const requested = 50 * planeSpeed();      // units/sec
             const autopilot = CONFIG.autopilotMode !== 'off' || !!leadIn;
+            if (tilt.mouse) followPointer(delta);
 
             updateAutopilotPath(flight.z);
             if (autopilot) {
-                if (getAggression().human) autopilotThrottle = 1;
+                // Steering by hand with the autopilot on: it lays a new line from wherever
+                // the plane ends up, and never slows it down.
+                const steering = !leadIn && (keys['a'] || keys['d'] || keys['w'] || keys['s']);
+                if (handOnStick && !steering) replanAutopilotPath(true);
+                handOnStick = steering;
+                if (steering) noBrakes = true;
+                if (getAggression().human || noBrakes) autopilotThrottle = 1;
                 else updateAutopilotThrottle(flight, requested, delta);
                 const ahead = getOptimalFlightPath(flight.z - 60);
                 betaBestDirection = new THREE.Vector3(ahead.x - flight.x, ahead.y - flight.y, -60);
@@ -7002,6 +7123,7 @@
             }
         }
 
+        /* GUN
         function updateBullets(delta) {
             const gravity = 30; // Bullet drop
 
@@ -7021,6 +7143,7 @@
                 }
             });
         }
+        */
 
         // Animation loop
         // ---------------------------------------------------------------------
@@ -7103,7 +7226,7 @@
         function countDown() {
             recenterTilt();
             const left = (flight.z - leadIn.z) / (50 * planeSpeed());
-            const how = tilt.on ? 'Get ready to tilt' : 'A and D bank, W and S dive and climb';
+            const how = tilt.mouse ? 'The plane goes where the mouse points' : tilt.on ? 'Get ready to tilt' : 'A and D bank, W and S dive and climb';
             if (left > 0) bigNote(String(Math.ceil(left)), how);
             else startRun();
         }
@@ -7178,10 +7301,13 @@
             if (run.finished || crashPoint >= 0) note(end);
             run.t = run.finished ? end : run.t + delta;
             run.from = { ...flight };
-            if (run.finished) offerChallenge(describeFlight());
+            if (run.finished) {
+                run.score = score;
+                offerChallenge(describeFlight());
+            }
             if (run.finished && !run.stops) {       // and the flight goes on
                 const mine = run;
-                bigNote(`${run.t.toFixed(2)} s`, againstGhost());
+                bigNote(`${run.t.toFixed(2)} s`, `${againstGhost()}\n${Math.floor(run.score)} points${pointsAgainstGhost()}`);
                 setTimeout(() => { if (run === mine) endRun(); }, 5000);
             }
         }
@@ -7197,7 +7323,31 @@
             const a = g.track[i - 1];
             const time = g.time || (i - 1 + (line - a.z) / (g.track[i].z - a.z)) / TRACK_HZ;
             const gap = run.t - time;
+            g.final = pointsAt(g, time);
             return `${Math.abs(gap).toFixed(2)} s ${gap <= 0 ? 'ahead of' : 'behind'} ${g.label}`;
+        }
+
+        // The ghost's score after so many seconds. Like the player's, it comes from how
+        // low it flew: updateScore along its track.
+        function pointsAt(g, time) {
+            const sums = g.points ||= [0];
+            const last = Math.min(g.track.length - 1, Math.ceil(time * TRACK_HZ));
+            for (let i = sums.length; i <= last; i++) {
+                const y = (g.track[i - 1].y + g.track[i].y) / 2;
+                const dt = g.time && i === g.track.length - 1 ? g.time - (i - 1) / TRACK_HZ : 1 / TRACK_HZ;
+                sums.push(sums[i - 1] + dt * SCORE_RATE / Math.max(2, y - WATER_LEVEL));
+            }
+            const i = Math.min(Math.floor(time * TRACK_HZ), last);
+            const next = Math.min(i + 1, last);
+            return (sums[i] + (sums[next] - sums[i]) * Math.min(1, time * TRACK_HZ - i)) * (g.scale || 1);
+        }
+
+        // ", 12 more than Ace", for the score at the finish line. After againstGhost.
+        function pointsAgainstGhost() {
+            const g = ghosts[0];
+            if (g?.final === undefined) return '';
+            const gap = Math.floor(run.score) - Math.floor(g.final);
+            return gap === 0 ? `, the same as ${g.label}` : `, ${Math.abs(gap)} ${gap > 0 ? 'more' : 'fewer'} than ${g.label}`;
         }
 
         // A track counts its distance from where the race began.
@@ -7347,15 +7497,16 @@
                 const seen = g.mesh.visible && p.z < 1 && Math.abs(p.x) < 1 && Math.abs(p.y) < 1 && away > 12;
                 g.tag.hidden = !seen;
                 if (seen) g.tag.style.transform = `translate(${(p.x + 1) / 2 * viewSize.width}px, ${(1 - p.y) / 2 * viewSize.height}px) translateX(-50%)`;
-                if (show && !run.finished) lines.push([g, over && g.crashed ? null : (pose.z - flight.z) / flight.v]);
+                if (show && !run.finished) lines.push([g, over && g.crashed ? null : (pose.z - flight.z) / flight.v, score - pointsAt(g, run.t)]);
             }
             if (!show || run.finished || performance.now() - gapsShown < 250) return;
             gapsShown = performance.now();
-            // Seconds this player is ahead (+) or behind (-).
-            document.getElementById('race-gaps').replaceChildren(...lines.map(([g, gap]) => {
+            // Seconds and points this player is ahead (+) or behind (-).
+            const signed = (v, digits) => (v >= 0 ? '+' : '\u2212') + Math.abs(v).toFixed(digits);
+            document.getElementById('race-gaps').replaceChildren(...lines.map(([g, gap, points]) => {
                 const li = document.createElement('li');
                 li.style.setProperty('--mark', g.mark);
-                li.textContent = gap === null ? `${g.label} crashed` : `${g.label} ${gap >= 0 ? '+' : '\u2212'}${Math.abs(gap).toFixed(1)} s`;
+                li.textContent = gap === null ? `${g.label} crashed` : `${g.label} ${signed(gap, 1)} s, ${signed(points, 0)} points`;
                 return li;
             }));
         }
@@ -7411,16 +7562,17 @@
             el('end-time').hidden = !finished;
             el('end-time').textContent = finished ? `Time: ${run.t.toFixed(2)} s, ${againstGhost()}` : '';
             if (finished && challenge && ghostChoice() === 'challenge') {
-                const won = run.t < challenge.ghost.time;
-                el('end-title').textContent = won ? 'YOU WIN!' : 'NOT YET!';
-                if (!won) el('end-title').style.color = '#ffc23d';
+                const faster = run.t < challenge.ghost.time;
+                const more = Math.floor(run.score) > challenge.ghost.score;
+                el('end-title').textContent = faster && more ? 'YOU WIN BOTH!' : faster ? 'FASTER!' : more ? 'MORE POINTS!' : 'NOT YET!';
+                if (!faster && !more) el('end-title').style.color = '#ffc23d';
             }
             el('end-challenge-btn').hidden = !finished;
             raceAgain = !!(run || leadIn);
             el('restart-btn').textContent = raceAgain ? 'Race again' : 'Restart';
             bigNote('');
             el('end-saved').textContent = '';
-            el('final-score').textContent = Math.floor(score);
+            el('final-score').textContent = finished ? Math.floor(run.score) + pointsAgainstGhost() : Math.floor(score);
             el('end-scores-btn').hidden = !(isDaily() && onSite);
             el('game-over').style.display = 'flex';
         }
@@ -7583,8 +7735,9 @@
         // canyon of the day starts over, and a wreck.
         async function startRace() {
             paused = false;
-            const phone = !document.getElementById('tilt-btn').hidden;
-            if (phone && !tilt.on) {
+            const canTilt = tilt.phone && !document.getElementById('tilt-btn').hidden;
+            if (!tilt.phone && pointer.wanted && !tilt.on) startMouse();
+            if (canTilt && !tilt.on) {
                 await startTilt();
                 if (!tilt.on) return;       // the button says why
             }
@@ -7603,7 +7756,7 @@
         function setupRace() {
             const el = (id) => document.getElementById(id);
             const press = (id, work) => el(id).addEventListener('click', (e) => {
-                e.currentTarget.blur();     // or Space would press it again, not shoot
+                e.currentTarget.blur();     // or Space would press it again
                 work();
             });
             press('race-btn', startRace);
@@ -7654,7 +7807,7 @@
         const LINK_VERSION = 1;
         const KNOT = 0.3;                                   // seconds between control points
         const GRAIN = { x: 0.2, y: 0.2, z: 0.5 };           // what they are rounded to
-        const HEAD = ['rules', 'canyon', 'seed', 'plane', 'size', 'objects', 'start', 'time', 'name'];
+        const HEAD = ['rules', 'canyon', 'seed', 'plane', 'size', 'objects', 'start', 'time', 'name', 'score'];
         let challenge = null;       // the one being flown: { plane, stats, start, ghost }
         let flown = null;           // the last finished race, ready to send
 
@@ -7773,7 +7926,7 @@
         // The race just finished, in the words of the link.
         function describeFlight() {
             return { head: { rules: run.rules, canyon: CONFIG.canyon, seed: canyonId, plane: CONFIG.plane, size: CONFIG.planeSize,
-                objects: CONFIG.objects ? 1 : 0, start: +run.start.z.toFixed(1), time: +run.t.toFixed(3) }, samples: run.samples };
+                objects: CONFIG.objects ? 1 : 0, start: +run.start.z.toFixed(1), time: +run.t.toFixed(3), score: Math.floor(run.score) }, samples: run.samples };
         }
 
         function challengeLink(name) {
@@ -7800,8 +7953,15 @@
                 || !within(size, 0.5, 2.5) || !within(start, -1e6, 0) || !within(time, 3, TRACK_SECONDS) || !within(course, 1000, 40000)
                 || !/^[\w .-]{1,40}$/.test(head.seed)) throw new Error('not a challenge');
             const name = cleanName(head.name || '') || 'A friend';
+            const ghost = { label: name, mark: '#ff8fd0', time, track: unpackTrack(bytes.subarray(2 + bytes[1]), time) };
+            // The flight itself says what it scored. The link's own number only takes out
+            // the rounding, and is ignored if it claims something else.
+            const flownFor = pointsAt(ghost, time);
+            const claimed = Number(head.score);
+            if (claimed > 0 && Math.abs(claimed - flownFor) <= 2 + flownFor * 0.05) ghost.scale = (claimed + 0.01) / flownFor;
+            ghost.score = Math.floor(pointsAt(ghost, time));
             return { plane: head.plane, stats: { speed, roll }, start, canyon: head.canyon, seed: head.seed, size, objects: head.objects === '1',
-                turnLoss, climbLoss, ghost: { label: name, mark: '#ff8fd0', time, track: unpackTrack(bytes.subarray(2 + bytes[1]), time) } };
+                turnLoss, climbLoss, ghost };
         }
         const cleanName = (name) => name.replace(/[^\p{L}\p{N} ._'-]/gu, '').trim().slice(0, 16);
 
@@ -7863,9 +8023,9 @@
             };
             const open = () => {
                 el('challenge-name').value = recall('canyon-challenge-name') || playerName();
-                const { time, plane } = flown.head;
-                openChallenge('Challenge a friend', `The link holds your flight: ${time.toFixed(2)} s in the ${planeName(plane)}. `
-                    + 'Whoever opens it races your ghost in the same canyon.', { send: true });
+                const { time, plane, score: points } = flown.head;
+                openChallenge('Challenge a friend', `The link holds your flight: ${time.toFixed(2)} s and ${points} points in the ${planeName(plane)}. `
+                    + 'Whoever opens it races your ghost in the same canyon, for time and for points.', { send: true });
             };
             const prepare = () => {
                 const name = cleanName(el('challenge-name').value);
@@ -7880,7 +8040,7 @@
                 startRace();
             });
             press('challenge-share', () => {
-                const text = `I flew this canyon in ${flown.head.time.toFixed(2)} s in the ${planeName(flown.head.plane)}. Race my ghost:`;
+                const text = `I flew this canyon in ${flown.head.time.toFixed(2)} s with ${flown.head.score} points in the ${planeName(flown.head.plane)}. Race my ghost:`;
                 navigator.share({ title: 'Canyon Flight', text, url: prepare() }).catch((e) => {
                     if (e.name !== 'AbortError') el('challenge-status').textContent = 'Sharing did not work. Copy the link instead.';
                 });
@@ -7905,9 +8065,9 @@
                 return;
             }
             if (c && enterChallenge(c)) {
-                const { label, time } = c.ghost;
+                const { label, time, score: points } = c.ghost;
                 const canyon = TERRAINS[c.canyon].label.toLowerCase();
-                openChallenge(`${label} challenges you`, `${label} flew this ${canyon} in ${time.toFixed(2)} s in the ${planeName(c.plane)}. Can you beat that?`, { accept: true });
+                openChallenge(`${label} challenges you`, `${label} flew this ${canyon} in ${time.toFixed(2)} s with ${points} points in the ${planeName(c.plane)}. Lower flying scores more. Can you beat the time, the points, or both?`, { accept: true });
             } else {
                 leaveChallenge();
                 openChallenge('This canyon has changed', 'The game was changed after this challenge was sent, so it can no longer be raced.');
@@ -8320,7 +8480,7 @@
                 propellers.forEach((p) => { p.rotation.z -= delta * 23; });
                 updateFlightReadout();
                 updateCanyon();
-                updateBullets(delta);
+                // updateBullets(delta);     // GUN
                 updateLightingPosition();
                 updateDebugLines();
                 updateDebugCircles();

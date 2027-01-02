@@ -4851,6 +4851,19 @@
             }));
         }
 
+        // Right half of a section, for kit.loft, of a body that flows into its wing: a
+        // dome of height yt and half width w, a hollow curve out to the edge (x, y), t
+        // thick either way, and a belly of half width wb down to yb.
+        function blendedSection(z, yt, w, x, y, t, wb, yb) {
+            const [up, down] = [yt - y - t, y - t - yb];
+            return [z, [
+                ...[[0, 1], [0.5, 0.87], [0.87, 0.5]].map(([u, v]) => [u * w, y + t + v * up]),
+                [w * 0.97 + (x - w) * 0.22, y + t + 0.24 * up], [w + (x - w) * 0.55, y + t + 0.08 * up], [x, y + t],
+                [x, y - t], [wb + (x - wb) * 0.5, y - t - 0.1 * down], [wb + (x - wb) * 0.12, y - t - 0.3 * down],
+                [wb * 0.94, y - t - 0.65 * down], [wb * 0.7, y - t - 0.93 * down], [0, yb]
+            ]];
+        }
+
         function createFighterKit() {
             const solid = { pos: [], col: [] };
             const glass = { pos: [], col: [] };
@@ -4919,6 +4932,30 @@
                             if (up > 0.9 && o.top !== undefined) return pick(o.top, i);
                             return pick(c, i);
                         }, o.front ?? pick(c, 0), o.back ?? pick(c, stations.length - 2));
+                    }
+                },
+                // A body of any section. Stations: [z, points], the points [x, y] running
+                // down the right half from top centre to bottom centre, as many in each.
+                // A third number moves a point along z. b: belly, from point `from` on.
+                loft(c, stations, o = {}) {
+                    const rings = stations.map(([z, half]) => [
+                        ...half.map(([x, y, dz = 0]) => [x, y, z + dz]),
+                        ...half.slice(1, -1).reverse().map(([x, y, dz = 0]) => [-x, y, z + dz])]);
+                    const n = rings[0].length;
+                    const belly = o.from ?? Infinity;
+                    for (let i = 0; i + 1 < rings.length; i++) for (let k = 0; k < n; k++) {
+                        const l = (k + 1) % n;
+                        const [p, q, r, s] = [rings[i][k], rings[i][l], rings[i + 1][k], rings[i + 1][l]];
+                        // Hollow sections have no one point that all sides face away from.
+                        const [x, y, z] = middle([p, q, r, s]);
+                        const inside = [x + q[1] + s[1] - p[1] - r[1], y - q[0] - s[0] + p[0] + r[0], z];
+                        const color = Math.min(k, n - 1 - k) >= belly ? o.b : pick(c, i);
+                        tri(solid, p, q, r, inside, color);
+                        tri(solid, q, s, r, inside, color);
+                    }
+                    for (const [end, next, color] of [[0, 1, o.front ?? pick(c, 0)], [rings.length - 1, rings.length - 2, o.back ?? pick(c, rings.length - 2)]]) {
+                        const hub = middle(rings[end]);
+                        rings[end].forEach((p, k) => tri(solid, hub, p, rings[end][(k + 1) % n], middle(rings[next]), color));
                     }
                 },
                 // Blown glass, unless it says how many sides it has: then flat panes.
@@ -5253,16 +5290,44 @@
             } },
             f16: { era: 'Modern', name: 'F-16 Fighting Falcon', size: [15.06, 9.96], speed: 6, roll: 340, build(k) {
                 const [grey, dark, pale] = [0x7f8a92, 0x5d676f, 0xa9b1b6];
-                k.body([0x494f55, grey, dark, grey, grey, grey], [[0, 0.1, 0.05, 0.05], [1.5, 0.12, 0.36, 0.34], [3.6, 0.18, 0.5, 0.52], [6.5, 0.2, 0.66, 0.62], [10, 0.15, 0.7, 0.62], [12.8, 0.1, 0.62, 0.6], [13.8, 0.1, 0.54, 0.54]], { b: pale });
+                // One skin from the nose to the nozzle. From z 7 to 11.2 its edge is the
+                // wing's own root section, and behind z 6.6 its belly is the intake's.
+                k.loft([0x494f55, ...Array(13).fill(grey)], [
+                    [0, 0.14, 0.04, 0.04, 0.1, 0, 0.04, 0.06],
+                    [1.5, 0.46, 0.36, 0.36, 0.12, 0, 0.36, -0.22],
+                    [2.6, 0.61, 0.45, 0.46, 0.15, 0, 0.44, -0.31],
+                    [3.6, 0.71, 0.51, 0.53, 0.15, 0, 0.48, -0.33],
+                    [4.4, 0.77, 0.56, 0.64, 0.15, 0, 0.48, -0.31],
+                    [5.2, 0.81, 0.6, 0.8, 0.15, 0, 0.48, -0.3],
+                    [6, 0.82, 0.63, 1.02, 0.15, 0, 0.5, -0.32],
+                    [6.6, 0.82, 0.65, 1.23, 0.15, 0, 0.72, -1],
+                    [7, 0.82, 0.66, 1.4, 0.15, 0, 0.72, -1],
+                    [8.05, 0.81, 0.66, 1.4, 0.15, 0.0945, 0.72, -0.97],
+                    [9.73, 0.79, 0.66, 1.4, 0.15, 0.0945, 0.7, -0.84],
+                    [11.2, 0.76, 0.66, 1.4, 0.15, 0, 0.66, -0.68],
+                    [11.7, 0.75, 0.65, 1.14, 0.13, 0, 0.64, -0.63],
+                    [12.6, 0.72, 0.63, 1.08, 0.1, 0, 0.62, -0.55],
+                    [13.8, 0.66, 0.57, 0.98, 0.08, 0, 0.55, -0.46]
+                ].map((s) => blendedSection(...s)), { b: pale, from: 6, back: dark });
                 k.canopy([[2.3, 0.45, 0.15, 0.06], [3.3, 0.84, 0.38, 0.4], [4.4, 0.92, 0.4, 0.4], [6.2, 0.72, 0.24, 0.14]]);
-                k.body(grey, [[4, -0.52, 0.46, 0.3], [6, -0.45, 0.56, 0.42], [9.5, -0.25, 0.56, 0.42]], { b: pale, sq: 3, front: 0x17181a });
+                // The wide mouth hangs clear of the belly, its upper lip ahead, on a dark
+                // wedge that splits the slow air. By z 6.6 the duct has grown into the body.
+                const mouth = (s, y = -0.72) => [[0, -0.5, -0.2], [0.36, -0.49, -0.2], [0.62, -0.42, -0.16], [0.73, -0.5, -0.1],
+                    [0.7, -0.72], [0.5, -0.92, 0.04], [0, -0.98, 0.05]].map(([u, v, dz]) => [u * s, y + (v - y) * s, dz]);
+                k.loft(pale, [
+                    [4.28, mouth(0.9)],
+                    [4.32, mouth(1)],
+                    [5.3, [[0, -0.48], [0.36, -0.45], [0.64, -0.33], [0.76, -0.4], [0.7, -0.68], [0.5, -0.94], [0, -1.01]]],
+                    [6.6, [[0, -0.1], [0.36, -0.1], [0.64, -0.1], [0.7812, -0.195], [0.6768, -0.5975], [0.504, -0.9195], [0, -1]]]
+                ], { front: 0x17181a });
+                k.body(0x26292c, [[4.35, -0.4, 0.03, 0.14], [5, -0.4, 0.26, 0.16], [6, -0.35, 0.5, 0.2]], { sq: 6 });
                 k.jet(0, 0.1, 14.8, 0.5, { l: 1.2 });
-                const w = [[0.4, 0.15, 3.7, 11.2], [0.95, 0.15, 6, 11.2], [1.4, 0.15, 7, 11.2], [4.55, 0.15, 9.8, 11.2], [4.7, 0.15, 9.9, 11.2]];
-                k.wing([grey, grey, dark, grey], w, { b: pale, t: 0.045 });
+                const w = [[1.4, 0.15, 7, 11.2], [4.55, 0.15, 9.8, 11.2], [4.7, 0.15, 9.9, 11.2]];
+                k.wing(grey, w, { b: pale, t: 0.045 });
                 k.mark('usaGrey', w, 2.9, 0.5, { where: 'left', t: 0.045 });
                 k.body(0xd5d8d8, [[8.9, 0.15, 0.03, 0.03], [9.3, 0.15, 0.1, 0.1], [11.7, 0.15, 0.1, 0.1]], { x: 4.82, pair: true, n: 6 });
-                k.body(grey, [[10.8, 0.1, 0.4, 0.2], [14.2, 0.1, 0.36, 0.1]], { x: 0.72, pair: true, sq: 4, b: pale });
-                k.wing(grey, [[1, 0.08, 12.3, 14.5], [2.7, -0.08, 13.7, 14.8], [2.8, -0.09, 14, 14.8]], { b: pale, t: 0.05 });
+                k.body(grey, [[13.3, 0.09, 0.15, 0.09], [14.4, 0.09, 0.14, 0.03]], { x: 0.8, pair: true, sq: 4, b: pale });     // airbrakes
+                k.wing(grey, [[0.9, 0.08, 12.25, 14.5], [2.7, -0.08, 13.7, 14.8], [2.8, -0.09, 14, 14.8]], { b: pale, t: 0.05 });
                 k.fin([grey, dark, dark], [[0.6, 0, 9.9, 13.9], [1.1, 0, 11.2, 14], [3, 0, 13.1, 14.8], [3.35, 0, 13.5, 14.9]], { t: 0.05 });
                 k.fin(grey, [[-1.05, 0.72, 11.1, 12.3], [-0.3, 0.45, 10.6, 12.4]], { pair: true, t: 0.04 });
             } },

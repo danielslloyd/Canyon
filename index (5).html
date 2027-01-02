@@ -114,6 +114,85 @@
             background: rgba(0, 0, 0, 0.7);
         }
 
+        #lab {
+            position: absolute;
+            inset: 0;
+            z-index: 20;
+            color: #fff;
+            font-size: 15px;
+            pointer-events: none;
+        }
+
+        #lab > * { pointer-events: auto; }
+        .lab-open > :not(canvas, #lab) { display: none !important; }
+
+        #lab button, #lab select, #lab textarea {
+            font: inherit;
+            font-size: 16px;
+            color: #fff;
+            background: rgba(20, 26, 32, 0.85);
+            border: 1px solid rgba(255, 255, 255, 0.35);
+            border-radius: 6px;
+            padding: 8px 11px;
+        }
+
+        #lab button { cursor: pointer; }
+        #lab button:disabled { opacity: 0.45; }
+        #lab button.main { background: #2f7d3b; }
+        #lab a { color: #9fd0ff; }
+
+        #lab-top {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            right: 10px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        #lab-plane { flex: 1 1 150px; min-width: 0; }
+
+        #lab-sheet {
+            position: absolute;
+            left: 50%;
+            bottom: 0;
+            transform: translateX(-50%);
+            width: min(560px, 100%);
+            max-height: 46%;
+            overflow-y: auto;
+            padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+            border-radius: 12px 12px 0 0;
+            background: rgba(0, 0, 0, 0.72);
+            -webkit-user-select: text;
+            user-select: text;
+        }
+
+        #lab-sheet textarea { width: 100%; resize: vertical; margin: 8px 0; }
+        #lab-sheet .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        #lab-list { list-style: none; margin: 8px 0; }
+        #lab-list li { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; cursor: pointer; }
+        #lab-list li span { flex: 1; overflow-wrap: anywhere; }
+        #lab-list li.sent { opacity: 0.6; }
+        #lab-list b, .lab-pin {
+            flex: none;
+            min-width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            background: #ff8a1f;
+            color: #111;
+            font: 700 13px/22px 'Segoe UI', Arial, sans-serif;
+            text-align: center;
+        }
+
+        #lab .lab-pin {
+            position: absolute;
+            left: 0;
+            top: 0;
+            margin: -40px 0 0 -11px;       /* clear of the spot itself */
+            pointer-events: none;
+        }
+
         #tilt-btn {
             position: absolute;
             bottom: calc(24px + env(safe-area-inset-bottom));
@@ -400,10 +479,8 @@
                 <label for="visual-debugging">Visual Debugging</label>
             </div>
 
-            <label>Replay Backtrack Distance: <span id="replay-backtrack-value" class="value-display">5</span> units</label>
-            <input type="range" id="replay-backtrack" min="1" max="10" step="1" value="5">
-
             <button id="apply-settings">Apply Settings</button>
+            <button id="open-lab" type="button" hidden>Asset lab: comment on the planes</button>
         </div>
 
         <div id="game-over">
@@ -414,11 +491,43 @@
             </div>
             <div>
                 <button id="restart-btn">Restart</button>
-                <button id="replay-btn">Replay (Debug)</button>
             </div>
         </div>
 
         <button id="tilt-btn" type="button" hidden>Steer by tilting</button>
+
+        <div id="lab" hidden>
+            <div id="lab-pins"></div>
+            <div id="lab-top">
+                <select id="lab-plane" aria-label="Plane"></select>
+                <button type="button" data-view="front">Front</button>
+                <button type="button" data-view="side">Side</button>
+                <button type="button" data-view="top">Top</button>
+                <button type="button" data-view="back">Back</button>
+                <button type="button" id="lab-close" aria-label="Back to the game">&#10005;</button>
+            </div>
+            <div id="lab-sheet">
+                <div id="lab-edit" hidden>
+                    <div class="row"><b class="lab-number"></b><span id="lab-where"></span></div>
+                    <textarea id="lab-text" rows="2" maxlength="600" placeholder="What looks wrong here?"></textarea>
+                    <div class="row">
+                        <label for="lab-size">Area</label>
+                        <input type="range" id="lab-size" min="0.1" max="3" step="0.05" style="flex: 1">
+                        <button type="button" id="lab-delete">Delete</button>
+                        <button type="button" id="lab-done" class="main">Done</button>
+                    </div>
+                </div>
+                <div id="lab-overview">
+                    <p id="lab-hint"></p>
+                    <ul id="lab-list"></ul>
+                    <div class="row">
+                        <button type="button" id="lab-send" class="main">Send to Claude</button>
+                        <button type="button" id="lab-clear">Clear sent</button>
+                        <span id="lab-status" role="status"></span>
+                    </div>
+                </div>
+            </div>
+        </div>
 
         <div id="instructions">
             <strong>Controls:</strong> W/S - Pitch | A/D - Roll | Space - Shoot | T - Autopilot | G - Aggressiveness | F - Plane | C - Canyon | P - Pause
@@ -1916,7 +2025,6 @@
             aggression: 'balanced', // key into AGGRESSION: how close to the walls it flies
             visualDebugging: false,
             showHud: false,         // flight info, top left
-            replayBacktrackDistance: 5,  // Distance (in units) to backtrack for replay
             seed: 'random'          // which canyon each flight gets, see rollCanyon
         };
 
@@ -1925,10 +2033,6 @@
         let gameOver = false;
         let crashPoint = -1;    // which of HULL touched
         let paused = false;
-
-        // Replay system - rolling buffer of recent states (only within backtrack distance)
-        const stateHistory = [];
-        let crashState = null;  // Store state at crash
 
         // Three.js components
         // This work is based on "F22 (Remaster)" (https://sketchfab.com/3d-models/f22-remaster-bf6df655e73e4d4b9deac6cfee85564c) by CreaDX (https://sketchfab.com/CreaDX) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
@@ -3276,6 +3380,7 @@
             // Event listeners
             setupEventListeners();
             setupTuning();
+            setupLab();
 
             // Start game loop
             animate();
@@ -4529,6 +4634,7 @@
             const glow = { pos: [], col: [] };
             const disc = { pos: [], col: [] };
             const props = [];
+            const made = { count: 0, depth: 0, name: '' };      // the build step at work, for the asset lab
             const paint = new THREE.Color();
             const pick = (c, i) => Array.isArray(c) ? c[i % c.length] : c;
 
@@ -4542,6 +4648,7 @@
                 to.pos.push(...a, ...(out < 0 ? c : b), ...(out < 0 ? b : c));
                 paint.set(color);
                 for (let i = 0; i < 3; i++) to.col.push(paint.r, paint.g, paint.b);
+                (to.part ??= []).push(made.name);
             }
             const middle = (pts) => [0, 1, 2].map((i) => pts.reduce((sum, p) => sum + p[i], 0) / pts.length);
             // Skin a list of rings (same number of points each) and close both ends.
@@ -4675,6 +4782,16 @@
                     }
                 }
             };
+            for (const name of Object.keys(kit)) {
+                const make = kit[name];
+                if (typeof make !== 'function') continue;
+                kit[name] = (...args) => {
+                    if (made.depth === 0) made.name = `k.${name}, step ${++made.count}`;
+                    made.depth++;
+                    make(...args);
+                    made.depth--;
+                };
+            }
             return kit;
         }
 
@@ -5051,6 +5168,7 @@
                 geometry.setAttribute('color', new THREE.Float32BufferAttribute(part.col, 3));
                 geometry.computeVertexNormals();
                 const mesh = new THREE.Mesh(geometry, material);
+                mesh.userData.part = part.part;
                 mesh.castShadow = mesh.receiveShadow = shadow;
                 model.add(mesh);
             };
@@ -5166,13 +5284,12 @@
         // lloyd.studio keeps and hands to every player (/api/canyon-planes).
         const RAPTOR = { speed: 7.2, roll: 345, size: [18.92, 13.56] };
         let tuning = {};
-        let replaySpeed = null;     // crawl used by the replay
         function planeStats(key = CONFIG.plane) {
             const { speed, roll } = FIGHTERS[key] || RAPTOR;
             return { speed, roll, ...tuning[key] };
         }
         function planeSpeed() {
-            return replaySpeed ?? planeStats().speed;
+            return planeStats().speed;
         }
         function applyTuning() {
             const { speed, roll } = planeStats();
@@ -5263,7 +5380,6 @@
         // hits and how much room the autopilot gives it.
         function setPlane(key) {
             CONFIG.plane = key;
-            replaySpeed = null;
             document.getElementById('plane').value = key;
             applyTuning();
 
@@ -5855,15 +5971,10 @@
                 e.target.blur();
             });
             document.getElementById('restart-btn').addEventListener('click', restartGame);
-            document.getElementById('replay-btn').addEventListener('click', replayGame);
 
             // Value display updates
             document.getElementById('canyon-lod').addEventListener('input', (e) => {
                 document.getElementById('lod-value').textContent = e.target.value;
-            });
-
-            document.getElementById('replay-backtrack').addEventListener('input', (e) => {
-                document.getElementById('replay-backtrack-value').textContent = e.target.value;
             });
         }
 
@@ -6073,7 +6184,6 @@
             setAutopilotMode(document.getElementById('autopilot-mode').value);
             setAggression(document.getElementById('aggression').value);
             CONFIG.visualDebugging = document.getElementById('visual-debugging').checked;
-            CONFIG.replayBacktrackDistance = parseInt(document.getElementById('replay-backtrack').value);
 
             // Update lighting and skybox
             updateSkybox();
@@ -6134,7 +6244,6 @@
 
         function restartGame() {
             // Reset state
-            replaySpeed = null;
             score = 0;
             gameOver = false;
             playerZ = 0;
@@ -6142,10 +6251,6 @@
             // Clear bullets
             bullets.forEach(b => scene.remove(b));
             bullets = [];
-
-            // Clear state history
-            stateHistory.length = 0;
-            crashState = null;
 
             rollCanyon();
 
@@ -6157,75 +6262,6 @@
             poseAircraft();
             cameraFresh = true;
             recenterTilt();
-
-            // Update UI
-            updateHUD();
-            updateCounter();
-            document.getElementById('game-over').style.display = 'none';
-            crashPoint = -1;
-        }
-
-        function replayGame() {
-            if (!crashState || stateHistory.length === 0) {
-                console.log("No crash state or history available for replay");
-                return;
-            }
-
-            // Find the state that's backtrack distance before the crash
-            const backtrackDistance = CONFIG.replayBacktrackDistance;
-            let replayState = null;
-
-            // Search backwards through history to find state N units before crash
-            for (let i = stateHistory.length - 1; i >= 0; i--) {
-                const state = stateHistory[i];
-                const distanceFromCrash = crashState.playerZ - state.playerZ;
-                if (distanceFromCrash >= backtrackDistance) {
-                    replayState = state;
-                    break;
-                }
-            }
-
-            // If not found (history not long enough), use earliest state
-            if (!replayState && stateHistory.length > 0) {
-                replayState = stateHistory[0];
-            }
-
-            if (!replayState) {
-                console.log("No suitable replay state found");
-                return;
-            }
-
-            console.log(`Replaying from ${backtrackDistance} units before crash`);
-
-            // Restore state
-            score = replayState.score;
-            gameOver = false;
-            playerZ = replayState.playerZ;
-            autopilotThrottle = 1;
-            Object.assign(flight, replayState.flight);
-            human = null;
-            replanAutopilotPath(true);
-            poseAircraft();
-            cameraFresh = true;
-            recenterTilt();
-
-            // Clear bullets
-            bullets.forEach(b => scene.remove(b));
-            bullets = [];
-
-            // Keep the state history up to the replay point
-            const replayIndex = stateHistory.indexOf(replayState);
-            if (replayIndex >= 0) {
-                stateHistory.length = replayIndex + 1;
-            }
-
-            // Enable visual debugging and crawl, until the next restart or plane
-            CONFIG.visualDebugging = true;
-            replaySpeed = 0.5;
-            document.getElementById('visual-debugging').checked = true;
-
-            // Regenerate visible canyon segments around current position
-            regenerateCanyon();
 
             // Update UI
             updateHUD();
@@ -6287,12 +6323,6 @@
 
         function triggerDeath() {
             gameOver = true;
-
-            // Save crash state for replay
-            crashState = {
-                flight: { ...flight },
-                playerZ: playerZ
-            };
 
             document.getElementById('final-score').textContent = Math.floor(score);
             document.getElementById('game-over').style.display = 'flex';
@@ -6382,20 +6412,6 @@
             }
             poseAircraft();
 
-            // Capture state for the replay system (distance-based rolling buffer).
-            if (!gameOver) {
-                stateHistory.push({
-                    flight: { ...flight },
-                    playerZ: playerZ,
-                    score: score
-                });
-                const backtrackDistance = CONFIG.replayBacktrackDistance;
-                while (stateHistory.length > 0 &&
-                       (playerZ - stateHistory[0].playerZ) > backtrackDistance) {
-                    stateHistory.shift();
-                }
-            }
-
             // --- Chase camera: swings round behind the flight path with a slight
             //     lag and leans a little into turns, so banking and pulling read. ---
             const follow = cameraFresh ? 1 : 1 - Math.exp(-delta * 7);
@@ -6466,9 +6482,399 @@
         }
 
         // Animation loop
+        // ---------------------------------------------------------------------
+        // Asset lab
+        // ---------------------------------------------------------------------
+        // The owner turns a plane around, taps what looks wrong and says why. Sending
+        // the comments goes through lloyd.studio's feedback box, which starts Claude on
+        // them. It shows the very models the game flies, so there is no copy to keep up
+        // to date, and every spot is reported in the coordinates the model is built in.
+        // Open it from Settings on drafts.lloyd.studio, or with ?lab in the address.
+        const MAX_SPOTS = 12;
+        let lab = null;
+        const onDrafts = location.hostname === 'drafts.lloyd.studio';
+
+        async function openLab() {
+            if (lab) return;
+            const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
+            const el = (id) => document.getElementById(id);
+            lab = { key: CONFIG.plane, wasPaused: paused, spots: {}, open: null, model: null, names: {} };
+            paused = true;
+            try { lab.spots = JSON.parse(localStorage.getItem('canyon-lab')) || {}; } catch { /* none kept */ }
+
+            lab.scene = new THREE.Scene();
+            lab.scene.background = new THREE.Color(0x6f8598);
+            lab.scene.environment = scene.environment;
+            lab.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f86, 1.3));
+            lab.camera = new THREE.PerspectiveCamera(35, 1, 0.1, 300);
+            const lamp = new THREE.DirectionalLight(0xffffff, 2.2);
+            lamp.position.set(3, 6, 4);
+            lab.camera.add(lamp, lamp.target);      // over the viewer's shoulder, so no side is ever dark
+            lamp.target.position.set(0, 0, -10);
+            lab.scene.add(lab.camera);
+            lab.controls = new OrbitControls(lab.camera, renderer.domElement);
+            lab.controls.enableDamping = true;
+            lab.controls.maxDistance = 90;
+            lab.controls.minDistance = 1.5;
+            lab.exposure = renderer.toneMappingExposure;
+            renderer.toneMappingExposure = 1;
+
+            // Spots glow on the surface around the point that was tapped.
+            lab.marks = { value: Array.from({ length: MAX_SPOTS }, () => new THREE.Vector4(0, 0, 0, 0)) };
+
+            el('lab-plane').innerHTML = el('plane').innerHTML;
+            for (const o of el('lab-plane').options) lab.names[o.value] = o.textContent;
+            el('controls-panel').hidden = true;
+            el('settings-toggle').setAttribute('aria-expanded', 'false');
+            el('lab').hidden = false;
+            el('game-container').classList.add('lab-open');
+            el('lab-status').textContent = '';
+            showInLab(CONFIG.plane);
+        }
+
+        function closeLab() {
+            finishSpot();
+            clearLabModel();
+            lab.controls.dispose();
+            renderer.toneMappingExposure = lab.exposure;
+            paused = lab.wasPaused;
+            lab = null;
+            document.getElementById('lab').hidden = true;
+            document.getElementById('game-container').classList.remove('lab-open');
+            document.getElementById('lab-pins').replaceChildren();
+        }
+
+        function clearLabModel() {
+            if (!lab.model) return;
+            lab.scene.remove(lab.model);
+            lab.model.traverse((child) => {
+                if (!child.isMesh) return;
+                if (lab.key !== 'f22') child.geometry.dispose();    // the F-22's are the game's own
+                child.material.dispose();
+            });
+            lab.model = null;
+        }
+
+        // One real metre is one unit here.
+        function showInLab(key) {
+            clearLabModel();
+            lab.key = key;
+            lab.open = null;
+            document.getElementById('lab-plane').value = key;
+            let model;
+            if (key === 'f22') {
+                model = raptor.clone();
+                model.scale.copy(raptorScale).multiplyScalar(1 / METRE);
+                model.position.set(0, 0, 0);
+            } else {
+                ({ model } = buildFighter(FIGHTERS[key], 1));
+            }
+            model.traverse((child) => {
+                if (!child.isMesh) return;
+                child.material = Array.isArray(child.material) ? child.material[0].clone() : child.material.clone();
+                if (!child.material.isMeshStandardMaterial) return;
+                child.material.onBeforeCompile = (shader) => {
+                    shader.uniforms.uMarks = lab.marks;
+                    shader.vertexShader = shader.vertexShader
+                        .replace('#include <common>', '#include <common>\nvarying vec3 vLab;')
+                        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLab = (modelMatrix * vec4(position, 1.0)).xyz;');
+                    shader.fragmentShader = shader.fragmentShader
+                        .replace('#include <common>', `#include <common>\nvarying vec3 vLab;\nuniform vec4 uMarks[${MAX_SPOTS}];`)
+                        .replace('#include <dithering_fragment>', `#include <dithering_fragment>
+                            for (int i = 0; i < ${MAX_SPOTS}; i++) {
+                                float r = abs(uMarks[i].w);
+                                if (r == 0.0) continue;
+                                float d = distance(vLab, uMarks[i].xyz);
+                                vec3 glow = uMarks[i].w > 0.0 ? vec3(1.0, 0.45, 0.05) : vec3(0.35, 0.75, 1.0);
+                                float line = smoothstep(r, r * 0.97, d) * smoothstep(r * 0.86, r * 0.89, d);
+                                gl_FragColor.rgb = mix(gl_FragColor.rgb, glow, max(line, step(d, r) * 0.42));
+                            }`);
+                };
+                child.material.customProgramCacheKey = () => 'lab';
+            });
+            lab.model = model;
+            lab.scene.add(model);
+            model.updateMatrixWorld(true);
+            lab.size = new THREE.Box3().setFromObject(model);
+            viewInLab('front');
+            listSpots();
+        }
+
+        function viewInLab(name) {
+            const from = { front: [0.75, 0.38, -1], side: [1, 0.02, 0], top: [0, 1, 0.001], back: [-0.7, 0.4, 1] }[name];
+            const middle = lab.size.getCenter(new THREE.Vector3());
+            const far = lab.size.getSize(new THREE.Vector3()).length() * (lab.camera.aspect < 1 ? 1.25 / lab.camera.aspect : 1.35);
+            lab.controls.target.copy(middle);
+            lab.camera.position.copy(middle).add(new THREE.Vector3(...from).setLength(Math.min(88, far)));
+            lab.controls.update();
+        }
+
+        const spotsHere = () => (lab.spots[lab.key] ??= []);
+        function keepSpots() {
+            for (const key in lab.spots) if (!lab.spots[key].length) delete lab.spots[key];
+            remember('canyon-lab', JSON.stringify(lab.spots));
+        }
+
+        // A tap: what is under it, in the coordinates of the model's own build code.
+        function tapInLab(x, y) {
+            const box = renderer.domElement.getBoundingClientRect();
+            const ray = new THREE.Raycaster();
+            ray.setFromCamera(new THREE.Vector2((x - box.left) / box.width * 2 - 1, 1 - (y - box.top) / box.height * 2), lab.camera);
+            const hit = ray.intersectObject(lab.model, true).find((h) => h.object.material.isMeshStandardMaterial);
+            if (!hit) return;
+            finishSpot();
+            if (spotsHere().length >= MAX_SPOTS) {
+                document.getElementById('lab-status').textContent = `${MAX_SPOTS} spots per plane at most. Send or delete some first.`;
+                return;
+            }
+            const spot = {
+                at: hit.point.toArray().map((v) => +v.toFixed(3)),
+                built: lab.key === 'f22' ? null : lab.model.worldToLocal(hit.point.clone()).toArray().map((v) => +v.toFixed(2)),
+                part: hit.object.userData.part?.[hit.faceIndex] || hit.object.name || '',
+                eye: lab.camera.position.toArray().map((v) => +v.toFixed(2)),
+                aim: lab.controls.target.toArray().map((v) => +v.toFixed(2)),
+                size: 0.8, text: ''
+            };
+            spotsHere().push(spot);
+            editSpot(spot);
+        }
+
+        function editSpot(spot) {
+            lab.open = spot;
+            const el = (id) => document.getElementById(id);
+            el('lab-text').value = spot.text;
+            el('lab-size').value = spot.size;
+            listSpots();
+        }
+
+        // Leave the spot being written. One without a comment says nothing: drop it.
+        function finishSpot() {
+            const spot = lab.open;
+            lab.open = null;
+            if (!spot) return;
+            if (!spot.text.trim()) lab.spots[lab.key] = spotsHere().filter((s) => s !== spot);
+            keepSpots();
+            listSpots();
+        }
+
+        function listSpots() {
+            const el = (id) => document.getElementById(id);
+            const here = spotsHere();
+            const waiting = Object.values(lab.spots).flat().filter((s) => !s.sent && s.text.trim());
+            el('lab-edit').hidden = !lab.open;
+            el('lab-overview').hidden = !!lab.open;
+            if (lab.open) {
+                el('lab-edit').querySelector('.lab-number').textContent = here.indexOf(lab.open) + 1;
+                el('lab-where').textContent = lab.names[lab.key];
+            }
+            el('lab-hint').textContent = here.length ? '' : 'Drag to turn, pinch to zoom. Tap anything that looks wrong and say why.';
+            el('lab-list').replaceChildren(...here.map((spot, i) => {
+                const li = document.createElement('li');
+                const number = li.appendChild(document.createElement('b'));
+                number.textContent = i + 1;
+                li.appendChild(document.createElement('span')).textContent = spot.text + (spot.sent ? ' (sent)' : '');
+                li.classList.toggle('sent', !!spot.sent);
+                li.addEventListener('click', () => {
+                    lab.camera.position.fromArray(spot.eye);
+                    lab.controls.target.fromArray(spot.aim);
+                    if (!spot.sent) editSpot(spot);
+                });
+                return li;
+            }));
+            const planes = Object.keys(lab.spots).filter((k) => lab.spots[k].some((s) => !s.sent && s.text.trim()));
+            el('lab-send').disabled = !waiting.length || !!lab.sending;
+            el('lab-send').textContent = waiting.length
+                ? `Send ${waiting.length} to Claude${planes.length > 1 ? ` (${planes.length} planes)` : ''}` : 'Send to Claude';
+            el('lab-clear').hidden = !here.some((s) => s.sent);
+            el('lab-pins').replaceChildren(...here.map((_, i) => {
+                const pin = document.createElement('div');
+                pin.className = 'lab-pin';
+                pin.textContent = i + 1;
+                return pin;
+            }));
+            showMarks();
+        }
+
+        function showMarks() {
+            lab.marks.value.forEach((m, i) => {
+                const spot = spotsHere()[i];
+                if (spot) m.set(...spot.at, spot.sent ? -spot.size : spot.size);
+                else m.set(0, 0, 0, 0);
+            });
+        }
+
+        function renderLab() {
+            const { width, height } = viewSize;
+            lab.camera.aspect = width / height;
+            lab.camera.updateProjectionMatrix();
+            lab.controls.update();
+            renderer.render(lab.scene, lab.camera);
+            const pins = document.getElementById('lab-pins').children;
+            spotsHere().forEach((spot, i) => {
+                const p = new THREE.Vector3(...spot.at).project(lab.camera);
+                pins[i].style.transform = `translate(${(p.x + 1) / 2 * width}px, ${(1 - p.y) / 2 * height}px)`;
+            });
+        }
+
+        // One picture of every spot as it was seen when it was marked, numbered as in
+        // the note.
+        function pictureSpots(list) {
+            const [w, h] = [460, 345];
+            const across = Math.min(3, list.length);
+            const sheet = document.createElement('canvas');
+            sheet.width = w * across;
+            sheet.height = h * Math.ceil(list.length / across);
+            const pen = sheet.getContext('2d');
+            const [back, ratio] = [lab.key, renderer.getPixelRatio()];
+            const cam = new THREE.PerspectiveCamera(35, w / h, 0.1, 300);
+            const lamps = lab.camera.children.slice();
+            cam.add(...lamps);
+            lab.scene.add(cam);
+            renderer.setPixelRatio(1);
+            renderer.setSize(w, h, false);
+            list.forEach(({ key, spot }, i) => {
+                if (key !== lab.key) showInLab(key);
+                cam.position.fromArray(spot.eye);
+                const at = new THREE.Vector3(...spot.at);
+                // Halfway from the whole view to the spot, so it is big enough to judge.
+                const aim = new THREE.Vector3(...spot.aim).lerp(at, 0.85);
+                cam.position.lerp(at, 0.5);
+                cam.lookAt(aim);
+                cam.updateMatrixWorld();
+                renderer.render(lab.scene, cam);
+                const [x, y] = [i % across * w, Math.floor(i / across) * h];
+                pen.drawImage(renderer.domElement, x, y, w, h);
+                const p = at.project(cam);
+                const [px, py] = [x + (p.x + 1) / 2 * w, y + (1 - p.y) / 2 * h - 34];
+                pen.fillStyle = '#ff8a1f';
+                pen.beginPath();
+                pen.arc(px, py, 12, 0, 7);
+                pen.fill();
+                pen.fillStyle = '#111';
+                pen.font = 'bold 15px sans-serif';
+                pen.textAlign = 'center';
+                pen.textBaseline = 'middle';
+                pen.fillText(i + 1, px, py + 1);
+                pen.fillStyle = '#fff';
+                pen.textAlign = 'left';
+                pen.fillText(`${i + 1}. ${lab.names[key]}`, x + 8, y + 14);
+            });
+            lab.camera.add(...lamps);
+            lab.scene.remove(cam);
+            renderer.setPixelRatio(ratio);
+            renderer.setSize(viewSize.width, viewSize.height);
+            if (back !== lab.key) showInLab(back);
+            let quality = 0.85;
+            let url = sheet.toDataURL('image/jpeg', quality);
+            while (url.length > 1.2e6 && quality > 0.3) url = sheet.toDataURL('image/jpeg', quality -= 0.15);
+            return url;
+        }
+
+        // At most this many go in one note, to fit its length and its picture.
+        const SPOTS_PER_NOTE = 9;
+        function describeSpots(list) {
+            const lines = list.map(({ key, spot }, i) => {
+                const where = spot.built ? `x ${spot.built[0]}, y ${spot.built[1]}, z ${spot.built[2]}, made by ${spot.part || 'unknown'}`
+                    : `x ${spot.at[0]}, y ${spot.at[1]}, z ${spot.at[2]} from the middle of the glTF model, nose at -z${spot.part ? `, mesh ${spot.part}` : ''}`;
+                return `${i + 1}. ${lab.names[key]} (${key}), within ${spot.size} m of ${where}:\n   ${spot.text.trim()}`;
+            });
+            return [
+                `Canyon Flight asset lab: ${list.length} ${list.length === 1 ? 'comment' : 'comments'} on how the planes look. Please correct the models.`,
+                '', ...lines, '',
+                'The numbers match the picture, where each spot is ringed in orange. Places are in metres in the frame of FIGHTERS[key].build(k) '
+                + 'in "index (5).html": x out along the right wing (mirrored parts show as -x on the left), y up, z from the nose back. '
+                + '"k.wing, step 7" is the seventh k.… call in that build. Check against photos of the real aircraft, '
+                + 'keep the low-poly style, and look at the plane from several sides in the lab (?lab) before and after.'
+            ].join('\n');
+        }
+
+        async function sendSpots() {
+            const status = document.getElementById('lab-status');
+            const list = Object.entries(lab.spots)
+                .flatMap(([key, spots]) => spots.filter((s) => !s.sent && s.text.trim()).map((spot) => ({ key, spot })))
+                .slice(0, SPOTS_PER_NOTE);
+            if (!list.length || lab.sending) return;
+            lab.sending = true;
+            listSpots();
+            status.textContent = 'Sending\u2026';
+            let link = '';
+            try {
+                const res = await fetch('/api/feedback', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ note: describeSpots(list), page: location.href, title: 'Canyon Flight asset lab',
+                        view: `${viewSize.width}x${viewSize.height}`, screenshot: pictureSpots(list) })
+                });
+                const answer = await res.json().catch(() => ({}));
+                if (!answer.ok) throw new Error(answer.error || (onDrafts ? 'no answer. Reload the page to sign in again' : 'sending works on drafts.lloyd.studio only'));
+                list.forEach(({ spot }) => { spot.sent = true; });
+                link = answer.url || '';
+                status.textContent = 'Sent. Claude is on it. ';
+            } catch (e) {
+                status.textContent = `Not sent: ${e.message}`;
+            }
+            if (!lab) return;
+            lab.sending = false;
+            keepSpots();
+            listSpots();
+            if (link) {
+                const a = status.appendChild(document.createElement('a'));
+                Object.assign(a, { href: link, target: '_blank', rel: 'noopener', textContent: 'Open the thread' });
+            }
+        }
+
+        function setupLab() {
+            const el = (id) => document.getElementById(id);
+            el('open-lab').hidden = !onDrafts;
+            el('open-lab').addEventListener('click', openLab);
+            el('lab-close').addEventListener('click', closeLab);
+            el('lab-plane').addEventListener('change', (e) => {
+                const key = e.target.value;
+                finishSpot();
+                showInLab(key);
+            });
+            for (const b of document.querySelectorAll('#lab [data-view]')) b.addEventListener('click', () => viewInLab(b.dataset.view));
+            el('lab-text').addEventListener('input', (e) => { lab.open.text = e.target.value; });
+            el('lab-size').addEventListener('input', (e) => {
+                lab.open.size = Number(e.target.value);
+                showMarks();
+            });
+            el('lab-done').addEventListener('click', finishSpot);
+            el('lab-delete').addEventListener('click', () => {
+                lab.open.text = '';
+                finishSpot();
+            });
+            el('lab-send').addEventListener('click', sendSpots);
+            el('lab-clear').addEventListener('click', () => {
+                lab.spots[lab.key] = spotsHere().filter((s) => !s.sent);
+                keepSpots();
+                listSpots();
+            });
+            // Typing a comment must not fly the plane.
+            for (const type of ['keydown', 'keyup']) {
+                document.addEventListener(type, (e) => { if (lab) e.stopImmediatePropagation(); }, true);
+            }
+            // A tap marks a spot; anything longer or moving turns the plane.
+            let down = null;
+            renderer.domElement.addEventListener('pointerdown', (e) => {
+                down = lab && e.isPrimary ? { x: e.clientX, y: e.clientY, t: e.timeStamp } : null;
+            });
+            renderer.domElement.addEventListener('pointerup', (e) => {
+                if (lab && down && e.isPrimary && e.timeStamp - down.t < 500
+                    && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 8) tapInLab(e.clientX, e.clientY);
+                down = null;
+            });
+            if (new URLSearchParams(location.search).has('lab')) openLab();
+        }
+
         let lastTime = 0;
         function animate(currentTime = 0) {
             requestAnimationFrame(animate);
+            if (lab?.model) {
+                lastTime = currentTime;
+                renderLab();
+                return;
+            }
 
             adaptSharpness((currentTime - lastTime) / 1000);
             const delta = Math.min((currentTime - lastTime) / 1000, 0.1);

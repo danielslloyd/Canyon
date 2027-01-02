@@ -380,7 +380,7 @@
             border-radius: 8px;
             color: white;
             font-size: 14px;
-            max-width: 280px;
+            width: 280px;
             max-height: calc(100vh - 84px);
             max-height: calc(100dvh - 84px);
             overflow-y: auto;
@@ -390,6 +390,28 @@
             margin-bottom: 10px;
             border-bottom: 1px solid rgba(255,255,255,0.3);
             padding-bottom: 8px;
+        }
+
+        #controls-panel details {
+            border-top: 1px solid rgba(255, 255, 255, 0.2);
+        }
+
+        #controls-panel h3 + details {
+            border-top: none;
+        }
+
+        #controls-panel details[open] {
+            padding-bottom: 10px;
+        }
+
+        #controls-panel summary {
+            padding: 9px 0;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        #controls-panel summary:hover {
+            color: #88ff88;
         }
 
         #controls-panel label {
@@ -554,87 +576,108 @@
         <div id="controls-panel" hidden>
             <h3>Settings</h3>
 
-            <label for="plane">Plane (or press F):</label>
-            <select id="plane"></select>
+            <details data-group="plane" open>
+                <summary>Plane</summary>
+                <label for="plane">Plane (or press F):</label>
+                <select id="plane"></select>
 
-            <label for="plane-size">Plane size: <span id="plane-size-value" class="value-display">1.5</span>x</label>
-            <input type="range" id="plane-size" min="0.5" max="2.5" step="0.1" value="1.5">
+                <label for="plane-size">Plane size: <span id="plane-size-value" class="value-display">1.5</span>x</label>
+                <input type="range" id="plane-size" min="0.5" max="2.5" step="0.1" value="1.5">
 
-            <div id="plane-tuning" hidden>
-                <label for="plane-speed">Speed: <span id="plane-speed-value" class="value-display"></span>x</label>
-                <input type="range" id="plane-speed" min="0.5" max="10" step="0.1">
-                <label for="plane-roll">Bank rate: <span id="plane-roll-value" class="value-display"></span>&deg;/s</label>
-                <input type="range" id="plane-roll" min="40" max="400" step="5">
-                <button id="plane-default" type="button">Back to default</button>
-                <p id="plane-tuning-note" role="status"></p>
-            </div>
+                <div id="plane-tuning" hidden>
+                    <label for="plane-speed">Speed: <span id="plane-speed-value" class="value-display"></span>x</label>
+                    <input type="range" id="plane-speed" min="0.5" max="10" step="0.1">
+                    <label for="plane-roll">Bank rate: <span id="plane-roll-value" class="value-display"></span>&deg;/s</label>
+                    <input type="range" id="plane-roll" min="40" max="400" step="5">
+                    <button id="plane-default" type="button">Back to default</button>
+                    <p id="plane-tuning-note" role="status"></p>
+                </div>
+            </details>
 
-            <label for="canyon-type">Canyon (or press C):</label>
-            <select id="canyon-type"></select>
+            <details data-group="canyon">
+                <summary>Canyon</summary>
+                <label for="canyon-type">Canyon (or press C):</label>
+                <select id="canyon-type"></select>
 
-            <label for="canyon-seed">Each flight:</label>
-            <select id="canyon-seed">
-                <option value="random">A new random canyon</option>
-                <option value="daily">Canyon of the day</option>
-                <option value="same">The same canyon again</option>
-            </select>
+                <label for="canyon-seed">Each flight:</label>
+                <select id="canyon-seed">
+                    <option value="random">A new random canyon</option>
+                    <option value="daily">Canyon of the day</option>
+                    <option value="same">The same canyon again</option>
+                </select>
 
-            <div class="checkbox-container">
-                <input type="checkbox" id="show-objects">
-                <label for="show-objects">Trees and Boulders</label>
-            </div>
+                <div class="checkbox-container">
+                    <input type="checkbox" id="show-objects">
+                    <label for="show-objects">Trees and Boulders</label>
+                </div>
 
-            <label>Time of Day:</label>
-            <select id="time-of-day">
-                <option value="morning" selected>Morning (Fog)</option>
-                <option value="noon">Noon</option>
-                <option value="sunset">Sunset</option>
-            </select>
+                <label>Canyon Detail (LOD): <span id="lod-value" class="value-display">12</span></label>
+                <input type="range" id="canyon-lod" min="2" max="20" value="12">
+            </details>
 
-            <label for="weather">Weather:</label>
-            <select id="weather"></select>
+            <details data-group="sky">
+                <summary>Season, weather and time</summary>
+                <label for="season">Season:</label>
+                <select id="season"></select>
 
-            <label>Canyon Detail (LOD): <span id="lod-value" class="value-display">12</span></label>
-            <input type="range" id="canyon-lod" min="2" max="20" value="12">
+                <label for="weather">Weather:</label>
+                <select id="weather"></select>
 
-            <label>Autopilot (or press T):</label>
-            <select id="autopilot-mode">
-                <option value="off">Off - fly it yourself</option>
-                <option value="beta" selected>On - flies the canyon</option>
-                <option value="hypnotic">Hypnotic - slow, swooping curves</option>
-                <option value="low">Low skill human - often crashes</option>
-                <option value="medium">Medium skill human - sometimes crashes</option>
-            </select>
+                <label>Time of Day:</label>
+                <select id="time-of-day">
+                    <option value="morning" selected>Morning (Fog)</option>
+                    <option value="noon">Noon</option>
+                    <option value="sunset">Sunset</option>
+                </select>
+            </details>
 
-            <label for="aggression">Autopilot Aggressiveness (or press G):</label>
-            <select id="aggression">
-                <option value="cautious">Cautious - high, mid-canyon</option>
-                <option value="balanced" selected>Balanced</option>
-                <option value="bold">Bold - cuts the corners</option>
-                <option value="aggressive">Aggressive - low, along the walls</option>
-                <option value="insane">Insane - wingtips on the rock</option>
-            </select>
+            <details data-group="autopilot">
+                <summary>Autopilot</summary>
+                <label>Autopilot (or press T):</label>
+                <select id="autopilot-mode">
+                    <option value="off">Off - fly it yourself</option>
+                    <option value="beta" selected>On - flies the canyon</option>
+                    <option value="hypnotic">Hypnotic - slow, swooping curves</option>
+                    <option value="low">Low skill human - often crashes</option>
+                    <option value="medium">Medium skill human - sometimes crashes</option>
+                </select>
 
-            <label for="turn-loss">Speed lost in turns: <span id="turn-loss-value" class="value-display"></span>x real</label>
-            <input type="range" id="turn-loss" min="0" max="3" step="0.1">
-            <label for="climb-loss">Speed lost in climbs: <span id="climb-loss-value" class="value-display"></span>x real</label>
-            <input type="range" id="climb-loss" min="0" max="2" step="0.1">
-            <button id="real-physics" type="button">Realistic physics</button>
+                <label for="aggression">Autopilot Aggressiveness (or press G):</label>
+                <select id="aggression">
+                    <option value="cautious">Cautious - high, mid-canyon</option>
+                    <option value="balanced" selected>Balanced</option>
+                    <option value="bold">Bold - cuts the corners</option>
+                    <option value="aggressive">Aggressive - low, along the walls</option>
+                    <option value="insane">Insane - wingtips on the rock</option>
+                </select>
+            </details>
 
-            <div class="checkbox-container">
-                <input type="checkbox" id="show-counter" checked>
-                <label for="show-counter">Show Score Counter</label>
-            </div>
+            <details data-group="physics">
+                <summary>Physics</summary>
+                <label for="turn-loss">Speed lost in turns: <span id="turn-loss-value" class="value-display"></span>x real</label>
+                <input type="range" id="turn-loss" min="0" max="3" step="0.1">
+                <label for="climb-loss">Speed lost in climbs: <span id="climb-loss-value" class="value-display"></span>x real</label>
+                <input type="range" id="climb-loss" min="0" max="2" step="0.1">
+                <button id="real-physics" type="button">Realistic physics</button>
+            </details>
 
-            <div class="checkbox-container">
-                <input type="checkbox" id="show-hud">
-                <label for="show-hud">Show Flight Info</label>
-            </div>
+            <details data-group="display">
+                <summary>Display</summary>
+                <div class="checkbox-container">
+                    <input type="checkbox" id="show-counter" checked>
+                    <label for="show-counter">Show Score Counter</label>
+                </div>
 
-            <div class="checkbox-container">
-                <input type="checkbox" id="visual-debugging">
-                <label for="visual-debugging">Visual Debugging</label>
-            </div>
+                <div class="checkbox-container">
+                    <input type="checkbox" id="show-hud">
+                    <label for="show-hud">Show Flight Info</label>
+                </div>
+
+                <div class="checkbox-container">
+                    <input type="checkbox" id="visual-debugging">
+                    <label for="visual-debugging">Visual Debugging</label>
+                </div>
+            </details>
 
             <button id="apply-settings">Apply Settings</button>
             <button id="open-lab" type="button" hidden>Asset lab: comment on the planes</button>
@@ -2219,6 +2262,7 @@
             planeSize: 1.5,         // size of every plane against the world
             objects: false,         // trees and boulders
             timeOfDay: 'morning',
+            season: 'summer',       // key into SEASONS
             weather: 'clear',       // key into WEATHER
             autopilotMode: 'beta',  // 'off', 'beta' (see AGGRESSION) or a key into PILOTS
             aggression: 'balanced', // key into AGGRESSION: how close to the walls it flies
@@ -3574,6 +3618,7 @@
 
             fillCanyonMenu();
             fillWeatherMenu();
+            fillSeasonMenu();
 
             // Create game elements
             noiseTexture = createNoiseTexture();
@@ -3650,19 +3695,39 @@
         // gray: how far the sky's colours fade to gray, dark: how bright they stay,
         // sun: how much direct sun gets through, soft: what the shade loses or gains,
         // fog: density added, clouds: [cover 0 to 1, how dark],
-        // wet, snow: how much of it lies on the ground, fall: what comes down.
+        // wet: how wet the ground is, fall: what comes down.
         const WEATHER = {
-            clear:  { label: 'Clear',         gray: 0,    dark: 1,    sun: 1,    soft: 1,    fog: 0,      clouds: [0, 0],      wet: 0, snow: 0 },
-            cloudy: { label: 'Partly cloudy', gray: 0.1,  dark: 0.97, sun: 0.9,  soft: 1,    fog: 0,      clouds: [0.46, 0.15], wet: 0, snow: 0 },
-            gray:   { label: 'Overcast',      gray: 0.7,  dark: 0.72, sun: 0.22, soft: 1.05, fog: 0.0002, clouds: [0.95, 0.35], wet: 0, snow: 0 },
-            fog:    { label: 'Thick fog',     gray: 0.55, dark: 0.82, sun: 0.25, soft: 1.05, fog: 0.0032, clouds: [0, 0],      wet: 0.3, snow: 0 },
-            rain:   { label: 'Rain',          gray: 0.75, dark: 0.5,  sun: 0.1,  soft: 0.95, fog: 0.0009, clouds: [1, 0.45],   wet: 1, snow: 0, fall: 'rain' },
-            storm:  { label: 'Thunderstorm',  gray: 0.7,  dark: 0.26, sun: 0.05, soft: 0.75, fog: 0.0010, clouds: [1, 0.6],    wet: 1, snow: 0, fall: 'rain', lightning: true },
-            snow:   { label: 'Snow',          gray: 0.75, dark: 0.8,  sun: 0.2,  soft: 1.05, fog: 0.0013, clouds: [1, 0.2],    wet: 0, snow: 1, fall: 'snow' }
+            clear:  { label: 'Clear',         gray: 0,    dark: 1,    sun: 1,    soft: 1,    fog: 0,      clouds: [0, 0],      wet: 0 },
+            cloudy: { label: 'Partly cloudy', gray: 0.1,  dark: 0.97, sun: 0.9,  soft: 1,    fog: 0,      clouds: [0.46, 0.15], wet: 0 },
+            gray:   { label: 'Overcast',      gray: 0.7,  dark: 0.72, sun: 0.22, soft: 1.05, fog: 0.0002, clouds: [0.95, 0.35], wet: 0 },
+            fog:    { label: 'Thick fog',     gray: 0.55, dark: 0.82, sun: 0.25, soft: 1.05, fog: 0.0032, clouds: [0, 0],      wet: 0.3 },
+            rain:   { label: 'Rain',          gray: 0.75, dark: 0.5,  sun: 0.1,  soft: 0.95, fog: 0.0009, clouds: [1, 0.45],   wet: 1, fall: 'rain' },
+            storm:  { label: 'Thunderstorm',  gray: 0.7,  dark: 0.26, sun: 0.05, soft: 0.75, fog: 0.0010, clouds: [1, 0.6],    wet: 1, fall: 'rain', lightning: true },
+            snow:   { label: 'Snow',          gray: 0.75, dark: 0.8,  sun: 0.2,  soft: 1.05, fog: 0.0013, clouds: [1, 0.2],    wet: 0, fall: 'snow' }
         };
         function getWeather() {
             return WEATHER[CONFIG.weather] || WEATHER.clear;
         }
+
+        // What the season does to the ground and the trees, whatever the weather.
+        // snow: how much lies on the ground, leaves: 1 turned gold and red, -1 fresh green.
+        const SEASONS = {
+            spring: { label: 'Spring', snow: 0, leaves: -1 },
+            summer: { label: 'Summer', snow: 0, leaves: 0 },
+            autumn: { label: 'Autumn', snow: 0, leaves: 1 },
+            winter: { label: 'Winter', snow: 1, leaves: 0 }
+        };
+        function getSeason() {
+            return SEASONS[CONFIG.season] || SEASONS.summer;
+        }
+        // Recolours whatever is green in c, for the season. pick (0 to 1) runs from gold to red.
+        const LEAVES_GLSL = `
+            vec3 seasonLeaves(vec3 c, float leaves, float pick) {
+                float green = smoothstep(0.02, 0.28, (c.g - max(c.r, c.b)) / (c.g + 0.001));
+                vec3 turned = c.g * mix(vec3(2.3, 1.15, 0.16), vec3(2.1, 0.50, 0.14), pick);
+                vec3 fresh = c * vec3(1.25, 1.45, 0.95);
+                return mix(c, leaves > 0.0 ? turned : fresh, green * abs(leaves));
+            }`;
 
         // The palette of this hour in this weather.
         let mixedTOD = {};
@@ -3695,7 +3760,7 @@
         }
 
         // --- What falls, and lightning ----------------------------------------------
-        const groundWeather = { value: new Float32Array(2) };       // [wet, snow] on the ground
+        const groundWeather = { value: new Float32Array(3) };       // [wet, snow, leaves], see SEASONS
         const cloudLayer = { value: new Float32Array(3) };          // [cover, dark, flash]
         let falling = null;         // the rain or snow around the camera
         let bolt = null;
@@ -3706,7 +3771,7 @@
         // Apply the chosen weather to everything but the palette, which getTOD mixes.
         function setupWeather() {
             const w = getWeather();
-            groundWeather.value.set([w.wet, w.snow]);
+            groundWeather.value.set([w.wet, getSeason().snow, getSeason().leaves]);
             cloudLayer.value.set([w.clouds[0], w.clouds[1], 0]);
             flash = 0;
             nextBolt = 3;
@@ -3761,11 +3826,11 @@
                         const float BOX = ${FALL_BOX.toFixed(1)};
                         vec3 p = mod(position * BOX + uDrift - cameraPosition, BOX) - BOX * 0.5;
                         ${snow ? 'p += 0.6 * sin(position.yzx * 40.0 + uDrift.y * 0.25);' : ''}
-                        vec3 streak = uPast + normalize(uPast + vec3(0.0, -0.001, 0.0)) * ${snow ? '0.22' : '0.5'} * aCorner.z;
+                        vec3 streak = uPast + normalize(uPast + vec3(0.0, -0.001, 0.0)) * ${snow ? '0.10' : '0.5'} * aCorner.z;
                         float away = length(p);
                         vec3 q = p + streak * (aCorner.y - 0.5);
                         // Never thinner than about a pixel far off, but fainter then.
-                        float wide = ${snow ? '0.11' : '0.022'} * aCorner.z;
+                        float wide = ${snow ? '0.05' : '0.022'} * aCorner.z;
                         float shown = max(wide, away * 0.0011);
                         vec3 side = normalize(cross(streak, p) + vec3(1e-5));
                         q += side * aCorner.x * shown;
@@ -3792,20 +3857,22 @@
             mesh.renderOrder = 5;
             mesh.userData.speed = snow ? new THREE.Vector3(5, -9, 3) : new THREE.Vector3(7, -75, 4);
             mesh.userData.seen = new THREE.Vector3();
+            mesh.userData.exposure = snow ? 1 / 270 : 1 / 90;
             return mesh;
         }
 
         function updateWeather(delta) {
             if (falling) {
                 const { uDrift, uPast } = falling.material.uniforms;
-                const { speed, seen } = falling.userData;
+                const { speed, seen, exposure } = falling.userData;
                 uDrift.value.addScaledVector(speed, delta);
                 for (const k of ['x', 'y', 'z']) uDrift.value[k] %= FALL_BOX;
-                // Against the camera's own motion, in a 1/90 s exposure. A cut is not motion.
+                // Against the camera's own motion, in a short exposure: shorter for snow,
+                // or flakes would look like rain. A cut is not motion.
                 const moved = camera.position.clone().sub(seen).divideScalar(Math.max(delta, 1e-3));
                 seen.copy(camera.position);
                 if (moved.length() > 900) moved.set(0, 0, 0);
-                uPast.value.lerp(moved.negate().add(speed).multiplyScalar(1 / 90), 0.3);
+                uPast.value.lerp(moved.negate().add(speed).multiplyScalar(exposure), 0.3);
             }
 
             if (!getWeather().lightning) return;
@@ -3848,6 +3915,14 @@
             geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
             return new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
                 color: new THREE.Color(2.2, 2.4, 3.2), side: THREE.DoubleSide, fog: false }));
+        }
+
+        // Only the ground and the trees change, and both read groundWeather.
+        function chooseSeason(key) {
+            CONFIG.season = key;
+            remember('canyon-season', key);
+            showWorldSettings();
+            groundWeather.value.set([getWeather().wet, getSeason().snow, getSeason().leaves]);
         }
 
         function chooseWeather(key) {
@@ -4007,7 +4082,8 @@
                         uniform sampler2D uNoise;
                         uniform sampler2D uStrata;
                         uniform float uTime;
-                        uniform vec2 uGround;
+                        uniform vec3 uGround;
+                        ${LEAVES_GLSL}
                         varying vec3 vRock;
                         varying vec3 vRockPos;
                         varying vec3 vRockNormal;
@@ -4122,7 +4198,8 @@
                     #endif
 
                         rock *= 1.0 - 0.45 * vRock.y;
-                        // Rain darkens the rock; snow lies wherever it is not too steep.
+                        rock = seasonLeaves(rock, uGround.z, ground.b);
+                        // Rain darkens the rock; in winter snow lies wherever it is not too steep.
                         rock *= 1.0 - 0.38 * uGround.x * (1.0 - wet);
                         float settled = uGround.y * smoothstep(0.30, 0.52, rN.y + (ground.a - 0.5) * 0.45 + (grain.b - 0.5) * 0.35)
                             * smoothstep(0.3, 1.4, above + (grain.b - 0.5));
@@ -5964,6 +6041,18 @@
             menu.value = CONFIG.weather;
         }
 
+        function fillSeasonMenu() {
+            const menu = document.getElementById('season');
+            for (const key in SEASONS) menu.add(new Option(SEASONS[key].label, key));
+            let saved = null;
+            try {
+                // Snow used to be a weather that covered the ground too: keep it so for those who chose it.
+                saved = localStorage.getItem('canyon-season') ?? (localStorage.getItem('canyon-weather') === 'snow' ? 'winter' : null);
+            } catch { /* storage blocked */ }
+            if (Object.hasOwn(SEASONS, saved ?? '')) CONFIG.season = saved;
+            menu.value = CONFIG.season;
+        }
+
         function fillCanyonMenu() {
             const menu = document.getElementById('canyon-type');
             for (const key in TERRAINS) menu.add(new Option(TERRAINS[key].label, key));
@@ -6026,6 +6115,7 @@
             document.getElementById('show-objects').checked = CONFIG.objects;
             document.getElementById('canyon-seed').value = CONFIG.seed;
             document.getElementById('weather').value = CONFIG.weather;
+            document.getElementById('season').value = CONFIG.season;
             showRaceMenu();
             for (const [id, key] of Object.entries(LOSSES)) {
                 document.getElementById(id).value = CONFIG[key];
@@ -6253,11 +6343,20 @@
                 new THREE.CylinderGeometry(radius * 0.7, radius, height, 4, 1, true).translate(0, height / 2, 0), hex);
             const material = new THREE.MeshStandardMaterial({
                 vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0, envMapIntensity: 0.7 });
-            material.onBeforeCompile = (shader) => {
+            // The same, for trees whose leaves change with the season.
+            const leaves = material.clone();
+            leaves.defines = { ...leaves.defines, TURNS: '' };
+            material.onBeforeCompile = leaves.onBeforeCompile = (shader) => {
                 shader.uniforms.uGround = groundWeather;
                 shader.fragmentShader = shader.fragmentShader
-                    .replace('#include <common>', '#include <common>\nuniform vec2 uGround;')
+                    .replace('#include <common>', `#include <common>
+                        uniform vec3 uGround;
+                        ${LEAVES_GLSL}`)
                     .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+                    #ifdef TURNS
+                        // Each tree its own shade, drawn from its own colour.
+                        diffuseColor.rgb = seasonLeaves(diffuseColor.rgb, uGround.z, 0.5 + 0.5 * sin(vColor.g * 300.0));
+                    #endif
                         diffuseColor.rgb *= 1.0 - 0.3 * uGround.x;
                         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.70, 0.75, 0.82),
                             uGround.y * smoothstep(0.25, 0.6, (vec4(normal, 0.0) * viewMatrix).y));`);
@@ -6277,7 +6376,8 @@
                         .map(([x, y, z, size]) => paint(lumpy(new THREE.IcosahedronGeometry(size, 1), 0.34)
                             .scale(1, 0.1 / 0.72, 1).translate(x, y, z), 0xffffff))),
                 boulder: join(paint(lumpy(new THREE.IcosahedronGeometry(1, 1), 0.42).scale(1, 0.8, 1), 0xffffff)),
-                material
+                material,
+                leaves
             };
             return objectShapes;
         }
@@ -6364,7 +6464,8 @@
             for (const kind in found) {
                 const list = found[kind];
                 if (!list.length) continue;
-                const mesh = new THREE.InstancedMesh(shapes[kind], shapes.material, list.length);
+                const mesh = new THREE.InstancedMesh(shapes[kind],
+                    kind === 'conifer' || kind === 'boulder' ? shapes.material : shapes.leaves, list.length);
                 list.forEach((o, i) => {
                     mesh.setMatrixAt(i, matrix.compose(new THREE.Vector3(o.x, o.y, o.z), turn.setFromAxisAngle(up, o.turn),
                         new THREE.Vector3(o.r, kind === 'boulder' ? o.r : o.h, o.r)));
@@ -6492,6 +6593,15 @@
                 e.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
                 e.currentTarget.blur();     // or Space would press it again
             });
+            // Which categories stand open is remembered for the next visit.
+            for (const group of document.querySelectorAll('#controls-panel details')) {
+                const name = `canyon-settings-${group.dataset.group}`;
+                try { group.open = (localStorage.getItem(name) ?? (group.open ? 'open' : 'shut')) === 'open'; } catch { /* storage blocked */ }
+                group.addEventListener('toggle', () => remember(name, group.open ? 'open' : 'shut'));
+                group.querySelector('summary').addEventListener('click', (e) => {
+                    if (e.detail) e.currentTarget.blur();   // clicked, not opened from the keyboard
+                });
+            }
             document.getElementById('show-counter').addEventListener('change', (e) => {
                 document.getElementById('counter').hidden = !e.target.checked;
                 e.target.blur();
@@ -6525,6 +6635,10 @@
             });
             document.getElementById('plane-size').addEventListener('input', (e) => choosePlaneSize(Number(e.target.value)));
             document.getElementById('plane-size').addEventListener('change', (e) => e.target.blur());
+            document.getElementById('season').addEventListener('change', (e) => {
+                chooseSeason(e.target.value);
+                e.target.blur();
+            });
             document.getElementById('weather').addEventListener('change', (e) => {
                 chooseWeather(e.target.value);
                 e.target.blur();
@@ -6737,7 +6851,7 @@
 
         function onPointer(e) {
             // Level while the pointer is busy with a button or a menu.
-            if (e.type !== 'pointermove' || e.target.closest?.('button, select, input, label, [role=dialog], #controls-panel, #game-over')) {
+            if (e.type !== 'pointermove' || e.target.closest?.('button, select, input, label, summary, [role=dialog], #controls-panel, #game-over')) {
                 pointer.bank = pointer.climb = 0;
                 return;
             }

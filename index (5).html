@@ -83,7 +83,7 @@
 
         #hud {
             position: absolute;
-            top: 78px;
+            top: 190px;
             left: 20px;
             color: white;
             font-size: 18px;
@@ -94,6 +94,100 @@
         [hidden] {
             display: none !important;
         }
+
+        #race {
+            position: absolute;
+            top: 70px;
+            left: 16px;
+            color: white;
+            font-size: 15px;
+            text-shadow: 1px 1px 3px rgba(0, 0, 0, 0.8);
+        }
+
+        #race button {
+            padding: 9px 14px;
+            border: none;
+            border-radius: 8px;
+            background: rgba(0, 0, 0, 0.45);
+            color: white;
+            font-size: 15px;
+            cursor: pointer;
+        }
+
+        #race button:hover { background: rgba(0, 0, 0, 0.7); }
+        #race ol { list-style: none; margin-top: 8px; font-variant-numeric: tabular-nums; line-height: 1.5; }
+        #race li::before { content: '\25CF  '; color: var(--mark, white); }
+
+        .ghost-tag {
+            position: absolute;
+            left: 0;
+            top: 0;
+            margin-top: -26px;
+            color: white;
+            font-size: 13px;
+            opacity: 0.85;
+            text-shadow: 1px 1px 3px rgba(0, 0, 0, 0.9);
+            pointer-events: none;
+            white-space: nowrap;
+        }
+
+        #big-note {
+            position: absolute;
+            top: 26%;
+            left: 0;
+            right: 0;
+            text-align: center;
+            color: white;
+            font-size: 44px;
+            font-weight: 700;
+            text-shadow: 2px 2px 8px rgba(0, 0, 0, 0.8);
+            pointer-events: none;
+            white-space: pre-line;
+        }
+
+        #big-note small { display: block; font-size: 17px; font-weight: 400; }
+
+        #scores {
+            position: absolute;
+            inset: 0;
+            z-index: 15;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, 0.35);
+        }
+
+        #scores > div {
+            width: min(430px, calc(100% - 20px));
+            max-height: calc(100% - 20px);
+            overflow-y: auto;
+            padding: 16px;
+            border-radius: 12px;
+            background: rgba(14, 18, 22, 0.94);
+            color: white;
+            font-size: 15px;
+        }
+
+        #scores h2 { font-size: 19px; }
+        #scores p { margin: 6px 0; line-height: 1.4; }
+        #scores .row { display: flex; gap: 8px; margin: 10px 0; }
+        #scores button, #scores input {
+            padding: 9px 12px;
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            border-radius: 7px;
+            background: rgba(255, 255, 255, 0.08);
+            color: white;
+            font-size: 16px;
+        }
+
+        #scores input { flex: 1; min-width: 0; -webkit-user-select: text; user-select: text; }
+        #scores button { cursor: pointer; }
+        #scores button.on, #scores button.main { background: #2f7d3b; }
+        #scores table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+        #scores td { padding: 7px 4px; border-top: 1px solid rgba(255, 255, 255, 0.14); overflow-wrap: anywhere; }
+        #scores td:nth-child(3), #scores td:nth-child(4) { text-align: right; white-space: nowrap; }
+        #scores td button { padding: 4px 9px; font-size: 14px; }
+        #scores tr.mine { color: #9be8a5; }
 
         #settings-toggle {
             position: absolute;
@@ -398,6 +492,14 @@
             <div>Wall clearance: <span id="clearance">0</span></div>
         </div>
 
+        <div id="ghost-tags"></div>
+        <div id="race">
+            <button id="race-btn" type="button">Race</button>
+            <button id="scores-btn" type="button" hidden>Scores</button>
+            <ol id="race-gaps"></ol>
+        </div>
+        <div id="big-note" role="status"></div>
+
         <button id="settings-toggle" type="button" aria-label="Settings" title="Settings" aria-controls="controls-panel" aria-expanded="false">&#9881;&#xFE0E;</button>
 
         <div id="controls-panel" hidden>
@@ -465,6 +567,16 @@
             </select>
 
             <div class="checkbox-container">
+                <input type="checkbox" id="show-ghosts" checked>
+                <label for="show-ghosts">Ghosts to race against</label>
+            </div>
+
+            <div class="checkbox-container">
+                <input type="checkbox" id="hard-turns">
+                <label for="hard-turns">Hard turns cost more speed</label>
+            </div>
+
+            <div class="checkbox-container">
                 <input type="checkbox" id="show-counter" checked>
                 <label for="show-counter">Show Score Counter</label>
             </div>
@@ -485,16 +597,37 @@
 
         <div id="game-over">
             <div>
-                <h2>CRASHED!</h2>
+                <h2 id="end-title">CRASHED!</h2>
+                <p id="end-time" hidden></p>
                 <p>Final Score: <strong id="final-score">0</strong></p>
-                <p>Yellow: collision shape, true size. Red: where it touched.</p>
+                <p id="end-hint">Yellow: collision shape, true size. Red: where it touched.</p>
+                <p id="end-saved" role="status"></p>
             </div>
             <div>
                 <button id="restart-btn">Restart</button>
+                <button id="end-scores-btn" type="button" hidden>Scores</button>
             </div>
         </div>
 
         <button id="tilt-btn" type="button" hidden>Steer by tilting</button>
+
+        <div id="scores" hidden>
+            <div role="dialog" aria-labelledby="scores-title">
+                <h2 id="scores-title"></h2>
+                <p id="scores-about"></p>
+                <form id="scores-name" class="row">
+                    <input type="text" id="player-name" maxlength="16" placeholder="Your name on the list" aria-label="Your name on the list" autocomplete="off">
+                    <button type="submit" id="player-save">Save</button>
+                </form>
+                <div class="row">
+                    <button type="button" data-board="race" class="on">Race</button>
+                    <button type="button" data-board="score">High score</button>
+                </div>
+                <p id="scores-status" role="status"></p>
+                <table><tbody id="scores-list"></tbody></table>
+                <div class="row"><button type="button" id="scores-close">Close</button></div>
+            </div>
+        </div>
 
         <div id="lab" hidden>
             <div id="lab-pins"></div>
@@ -2025,6 +2158,8 @@
             aggression: 'balanced', // key into AGGRESSION: how close to the walls it flies
             visualDebugging: false,
             showHud: false,         // flight info, top left
+            ghosts: true,           // show the planes to race against
+            hardTurns: false,       // hard turns cost a lot of speed
             seed: 'random'          // which canyon each flight gets, see rollCanyon
         };
 
@@ -2732,6 +2867,7 @@
             THRUST:       0.7,    // 1/s, how fast speed returns to the setting
             CLIMB_DRAG:   0.07,   // speed fraction/s lost per unit of sin(climb)
             TURN_DRAG:    0.008,  // speed fraction/s lost per (g^2 - 1)
+            HARD_TURN_DRAG: 0.045,        // the same with "Hard turns cost more speed" on
             FLOOR:        9,      // lowest / highest altitude; the flight path is
             CEILING:      135     // eased level near these
         };
@@ -2781,7 +2917,7 @@
 
             s.v += (cmd.thrust * (cmd.speed - s.v)
                 - s.v * F.CLIMB_DRAG * Math.sin(s.gamma)
-                - s.v * F.TURN_DRAG * Math.max(0, s.g * s.g - 1)) * dt;
+                - s.v * (CONFIG.hardTurns ? F.HARD_TURN_DRAG : F.TURN_DRAG) * Math.max(0, s.g * s.g - 1)) * dt;
             s.v = Math.max(5, s.v);
 
             const ground = s.v * Math.cos(s.gamma);
@@ -2868,6 +3004,9 @@
             return Math.min(1, FLIGHT.ROLL_RATE / 3.4);
         }
         function getAggression() {
+            if (rivalFlying) return rivalFlying;
+            // By hand on the canyon of the day, everyone starts on the same line.
+            if (CONFIG.seed === 'daily' && CONFIG.autopilotMode === 'off') return AGGRESSION.balanced;
             return PILOTS[CONFIG.autopilotMode] || AGGRESSION[CONFIG.aggression] || AGGRESSION.balanced;
         }
 
@@ -3381,6 +3520,7 @@
             setupEventListeners();
             setupTuning();
             setupLab();
+            setupRace();
 
             // Start game loop
             animate();
@@ -4464,7 +4604,7 @@
         // The shape findContact tests, drawn over everything: after a crash, and
         // all the time with visual debugging on.
         function updateCollisionShape() {
-            const show = gameOver || CONFIG.visualDebugging;
+            const show = (gameOver && crashPoint >= 0) || CONFIG.visualDebugging;
             if (!debugCollisionBox) {
                 if (!show) return;
                 debugCollisionBox = new THREE.LineSegments(hullEdges, new THREE.LineBasicMaterial({
@@ -5311,6 +5451,7 @@
                 if (res.ok) tuning = (await res.json()).planes || {};
             } catch { /* offline: the defaults will do */ }
             applyTuning();
+            if (run && run.rules !== courseRules()) restartGame();      // barely begun
             if (hostname !== 'drafts.lloyd.studio') return;
 
             const note = document.getElementById('plane-tuning-note');
@@ -5341,6 +5482,7 @@
                 input.addEventListener('input', () => {
                     tuning[CONFIG.plane] = { speed: Number(ends.speed.value), roll: Number(ends.roll.value) };
                     applyTuning();
+                    endRun();       // until the next start, with the new numbers
                 });
                 input.addEventListener('change', () => {
                     save(CONFIG.plane);
@@ -5350,6 +5492,7 @@
             document.getElementById('plane-default').addEventListener('click', (e) => {
                 delete tuning[CONFIG.plane];
                 applyTuning();
+                endRun();
                 save(CONFIG.plane);
                 e.currentTarget.blur();
             });
@@ -5383,6 +5526,7 @@
             document.getElementById('plane').value = key;
             applyTuning();
 
+            removeGhosts();     // they are copies of this plane
             const old = [...aircraftGroup.children];
             aircraftGroup.clear();
             old.forEach((part) => part !== raptor && part.traverse((child) => {
@@ -5446,7 +5590,8 @@
             setPlane(key);
             try { localStorage.setItem('canyon-plane', key); } catch { /* storage blocked */ }
             replanAutopilotPath(true);
-            if (gameOver || findContact(flight) >= 0) restartGame();
+            if (gameOver || CONFIG.seed === 'daily' || findContact(flight) >= 0) restartGame();
+            else endRun();      // a race is flown in one plane
         }
 
         // How big the planes are against the world, and whether trees and boulders are
@@ -5458,6 +5603,7 @@
             setPlane(CONFIG.plane);
             replanAutopilotPath(true);
             if (gameOver || findContact(flight) >= 0) restartGame();
+            else endRun();
         }
 
         function chooseObjects(on) {
@@ -5472,7 +5618,7 @@
                 scatterObjects(segment);
             }
             replanAutopilotPath(true);
-            if (!gameOver && findContact(flight) >= 0) restartGame();
+            if (!gameOver) restartGame();   // the rivals have to see them too
         }
 
         function remember(name, value) {
@@ -5485,16 +5631,29 @@
             document.getElementById('show-objects').checked = CONFIG.objects;
             document.getElementById('canyon-seed').value = CONFIG.seed;
             document.getElementById('weather').value = CONFIG.weather;
+            document.getElementById('show-ghosts').checked = CONFIG.ghosts;
+            document.getElementById('hard-turns').checked = CONFIG.hardTurns;
+            // The canyon of the day is the same for everybody, these included.
+            const fixed = CONFIG.seed === 'daily';
+            document.getElementById('plane-size').disabled = document.getElementById('show-objects').disabled = fixed;
         }
 
         function recallWorldSettings() {
+            CONFIG.planeSize = 1.5;
+            CONFIG.objects = false;
             try {
+                CONFIG.seed = localStorage.getItem('canyon-seed') === 'daily' ? 'daily' : CONFIG.seed;
+                CONFIG.ghosts = localStorage.getItem('canyon-ghosts') !== 'off';
+                CONFIG.hardTurns = localStorage.getItem('canyon-hard-turns') === 'on';
                 const size = Number(localStorage.getItem('canyon-plane-size'));
                 if (size >= 0.5 && size <= 2.5) CONFIG.planeSize = size;
                 const objects = localStorage.getItem('canyon-objects');
                 if (objects) CONFIG.objects = objects === 'on';
-                if (localStorage.getItem('canyon-seed') === 'daily') CONFIG.seed = 'daily';
             } catch { /* storage blocked */ }
+            if (CONFIG.seed === 'daily') {
+                CONFIG.planeSize = 1.5;
+                CONFIG.objects = false;
+            }
             showWorldSettings();
         }
 
@@ -5999,7 +6158,12 @@
                 human = null;
             }
             CONFIG.autopilotMode = mode;
-            if (mode !== 'off') lastAutopilot = mode;
+            if (mode !== 'off') {
+                lastAutopilot = mode;
+                if (run) run.byHand = false;
+                if (countdown > 0) bigNote('');
+                countdown = 0;
+            }
             // Only the plain autopilot goes by the aggressiveness setting.
             document.getElementById('aggression').disabled = mode in PILOTS;
             document.getElementById('autopilot-mode').value = mode;
@@ -6224,8 +6388,10 @@
         function chooseSeed(mode) {
             CONFIG.seed = mode;
             remember('canyon-seed', mode);
-            showWorldSettings();
-            if (mode === 'daily') restartGame();
+            recallWorldSettings();      // the canyon of the day overrides some
+            CONFIG.seed = mode;
+            setPlane(CONFIG.plane);
+            restartGame();
         }
 
         function regenerateCanyon() {
@@ -6268,6 +6434,7 @@
             updateCounter();
             document.getElementById('game-over').style.display = 'none';
             crashPoint = -1;
+            startRun();
         }
 
         function updateHUD() {
@@ -6323,9 +6490,8 @@
 
         function triggerDeath() {
             gameOver = true;
-
-            document.getElementById('final-score').textContent = Math.floor(score);
-            document.getElementById('game-over').style.display = 'flex';
+            showEnd(false);
+            finishRun();
         }
 
         const flightCommand = {};
@@ -6482,6 +6648,551 @@
         }
 
         // Animation loop
+        // ---------------------------------------------------------------------
+        // Races, ghosts and the scores of the day
+        // ---------------------------------------------------------------------
+        // Every canyon has a finish line, about a minute away at the plane's own speed,
+        // and two rivals flown by the computer. Flights by hand in the canyon of the day
+        // are recorded and saved on lloyd.studio (/api/canyon-flights), where they make
+        // the lists and can be raced against as ghosts.
+        //
+        // COURSE_REVISION: raise it whenever the canyons or the flying change, so that
+        // new flights are not compared with old ones.
+        const COURSE_REVISION = 1;
+        const COURSE_SECONDS = 60;
+        const TRACK_HZ = 10;
+        const TRACK_SECONDS = 180;
+        const SAMPLE_BYTES = 14;    // the format is described in lloydio's canyon-flights.js
+        const FLIGHTS_API = '/api/canyon-flights';
+        const onSite = /(^|\.)lloyd\.studio$/.test(location.hostname);
+
+        // The computer's own racers, described as in AGGRESSION. ace flies close to the
+        // shortest line there is; pro swings wider and eases off a little.
+        const RIVALS = {
+            ace: { label: 'Ace', mark: '#ffc23d', clear: 3, cruise: 70, hug: 0, grip: 0.02, throttle: 1 },
+            pro: { label: 'Pro', mark: '#5db4ff', clear: 12, cruise: 48, hug: 0.8, grip: 1.6, throttle: 0.985 }
+        };
+        let rivalFlying = null;     // set while the line and the stick are a rival's
+        let run = null;             // the flight under way, see startRun
+        let ghosts = [];            // [{ label, mark, track, sim?, mesh, tag }]
+        let gate = null;
+        let countdown = 0;
+        let chosenGhost = null;     // { board, id, name }: whom the player picked
+        let boardData = null;       // { key, race, score }
+        let unsaved = null;         // a recorded flight that still lacks a name
+
+        function courseLength() {
+            const { speed } = FIGHTERS[CONFIG.plane] || RAPTOR;
+            return Math.round(50 * speed * COURSE_SECONDS / 100) * 100;
+        }
+        function courseRules() {
+            const { speed, roll } = planeStats();
+            return `${COURSE_REVISION}-${courseLength()}-${+speed.toFixed(1)}-${roll}${CONFIG.hardTurns ? '-hard' : ''}`;
+        }
+        const boardKey = (r) => `day=${r.day}&canyon=${r.canyon}&plane=${r.plane}&rules=${r.rules}`;
+        const isDaily = () => CONFIG.seed === 'daily';
+
+        // A new flight from the start of the canyon.
+        function startRun() {
+            removeGhosts();
+            run = {
+                t: 0, samples: [], from: { ...flight }, finished: false, byHand: CONFIG.autopilotMode === 'off', daily: isDaily(),
+                day: today(), canyon: CONFIG.canyon, plane: CONFIG.plane, course: courseLength(), rules: courseRules()
+            };
+            run.key = boardKey(run);
+            buildGate();
+            for (const key in RIVALS) {
+                const ghost = { ...RIVALS[key], track: [], sim: newRival(RIVALS[key]) };
+                ghosts.push(ghost);
+            }
+            if (run.daily && onSite) loadBoard(run).then(addPlayerGhosts);
+            document.getElementById('scores-btn').hidden = !(run.daily && onSite);
+            document.getElementById('race-gaps').replaceChildren();
+            bigNote('');
+            countdown = run.byHand ? 3 : 0;
+        }
+
+        // No race any more, just flying.
+        function endRun() {
+            run = null;
+            removeGhosts();
+            if (gate) scene.remove(gate);
+            gate = null;
+            document.getElementById('race-gaps').replaceChildren();
+        }
+
+        function bigNote(text, small = '') {
+            const el = document.getElementById('big-note');
+            el.textContent = text;
+            if (small) el.appendChild(document.createElement('small')).textContent = small;
+        }
+
+        // 3, 2, 1: the plane hangs at the start while the player gets ready.
+        function countingDown(delta) {
+            if (countdown <= 0) return false;
+            countdown -= delta;
+            const how = tilt.on ? 'Tilt to steer' : 'A and D bank, W and S dive and climb';
+            bigNote(countdown > 0 ? String(Math.ceil(countdown)) : '', countdown > 0 ? how : '');
+            recenterTilt();
+            updateAircraft(0);      // no time passes, but the camera takes its place
+            return countdown > 0;
+        }
+
+        const SAMPLE_KEYS = ['x', 'y', 'z', 'heading', 'gamma', 'roll'];
+        function between(a, b, f) {
+            const out = {};
+            for (const k of SAMPLE_KEYS) out[k] = a[k] + (b[k] - a[k]) * f;
+            return out;
+        }
+
+        // Note where the plane is, every tenth of a second of flight.
+        function recordRun(delta) {
+            if (!run || run.finished) return;
+            let f = 1;
+            if (-flight.z >= run.course) {
+                f = THREE.MathUtils.clamp((-run.course - run.from.z) / (flight.z - run.from.z), 0, 1);
+                run.finished = true;
+            }
+            const end = run.t + delta * f;
+            const stick = tilt.on ? [tilt.bank / TILT.MAX_BANK, tilt.climb / FLIGHT.MAX_CLIMB]
+                : [(keys['d'] ? 1 : 0) - (keys['a'] ? 1 : 0), (keys['s'] ? 1 : 0) - (keys['w'] ? 1 : 0)];
+            const note = (t) => run.samples.push({ ...between(run.from, flight, (t - run.t) / delta), stick });
+            if (run.byHand) {
+                while (run.samples.length / TRACK_HZ < end) note(run.samples.length / TRACK_HZ);
+                if (run.finished || crashPoint >= 0) note(end);
+            }
+            run.t = run.finished ? end : run.t + delta;
+            run.from = { ...flight };
+            if (run.finished && !(run.daily && run.byHand)) {
+                bigNote(`${run.t.toFixed(2)} s`, 'Finish line');
+                setTimeout(() => { if (run?.finished) bigNote(''); }, 3500);
+            }
+        }
+
+        function encodeTrack(samples) {
+            const view = new DataView(new ArrayBuffer(samples.length * SAMPLE_BYTES));
+            const clamp = THREE.MathUtils.clamp;
+            samples.forEach((s, i) => {
+                const at = i * SAMPLE_BYTES;
+                const int16 = (k, v) => view.setInt16(at + k, clamp(Math.round(v), -32768, 32767), true);
+                int16(0, s.x / 0.05);
+                int16(2, s.y / 0.01);
+                view.setUint16(at + 4, clamp(Math.round(-s.z / 0.5), 0, 65535), true);
+                int16(6, s.heading * 1e4);
+                int16(8, s.gamma * 1e4);
+                int16(10, s.roll * 1e4);
+                view.setInt8(at + 12, Math.round(clamp(s.stick[0], -1, 1) * 100));
+                view.setInt8(at + 13, Math.round(clamp(s.stick[1], -1, 1) * 100));
+            });
+            let text = '';
+            for (const byte of new Uint8Array(view.buffer)) text += String.fromCharCode(byte);
+            return btoa(text);
+        }
+
+        function decodeTrack(text) {
+            const view = new DataView(Uint8Array.from(atob(text), (c) => c.charCodeAt(0)).buffer);
+            return Array.from({ length: view.byteLength / SAMPLE_BYTES }, (_, i) => {
+                const int16 = (k) => view.getInt16(i * SAMPLE_BYTES + k, true);
+                return { x: int16(0) * 0.05, y: int16(2) * 0.01, z: view.getUint16(i * SAMPLE_BYTES + 4, true) * -0.5,
+                    heading: int16(6) / 1e4, gamma: int16(8) / 1e4, roll: int16(10) / 1e4 };
+            });
+        }
+
+        // --- The computer's rivals ---
+        // They fly the real flight model along a line of their own, worked out while the
+        // player flies, a few milliseconds per picture and always ahead of the clock.
+        function newRival(pilot) {
+            const sim = { pilot, nodes: [], start: 0, need: new Map(), solved: 0, state: null, t: 0, done: false };
+            return sim;
+        }
+
+        // Do something with the autopilot's line and manners swapped for the rival's.
+        function asRival(sim, work) {
+            const mine = [pathNodes, pathStart, pathNeedY, pathSolved];
+            [pathNodes, pathStart, pathNeedY, pathSolved] = [sim.nodes, sim.start, sim.need, sim.solved];
+            rivalFlying = sim.pilot;
+            try {
+                work();
+            } finally {
+                [sim.nodes, sim.start, sim.need, sim.solved] = [pathNodes, pathStart, pathNeedY, pathSolved];
+                [pathNodes, pathStart, pathNeedY, pathSolved] = mine;
+                rivalFlying = null;
+            }
+        }
+
+        const rivalCommand = {};
+        function flyRival(ghost, seconds) {
+            const { sim, track } = ghost;
+            asRival(sim, () => {
+                const speed = 50 * planeSpeed();
+                if (!sim.state) {
+                    updateAutopilotPath(0);
+                    const p = samplePath(0);
+                    sim.state = { ...newFlightState(), x: p.x, y: p.y, heading: Math.atan(p.slope), v: speed };
+                    sim.state.roll = autopilotCommand(sim.state, {}).bank;
+                    sim.state.g = 1 / Math.cos(sim.state.roll);
+                }
+                const s = sim.state;
+                for (let n = Math.round(seconds * 120); n > 0 && !sim.done; n--) {
+                    if (sim.t % 12 === 0) track.push({ x: s.x, y: s.y, z: s.z, heading: s.heading, gamma: s.gamma, roll: s.roll });
+                    if (sim.t % 4 === 0) updateAutopilotPath(s.z);
+                    autopilotCommand(s, rivalCommand);
+                    rivalCommand.speed = speed * sim.pilot.throttle;
+                    rivalCommand.thrust = FLIGHT.THRUST;        // no air brakes: what a player has
+                    stepFlight(s, rivalCommand, 1 / 120);
+                    sim.t++;
+                    // A little past the line, so that they fly through it.
+                    sim.done = -s.z > run.course + speed * 1.5 || sim.t > TRACK_SECONDS * 120;
+                }
+            });
+        }
+
+        function updateRivals() {
+            if (!run || !CONFIG.ghosts) return;
+            const until = performance.now() + 4;
+            for (const ghost of ghosts) {
+                if (!ghost.sim || ghost.sim.done) continue;
+                while (ghost.sim.t / 120 < run.t + 0.5 && !ghost.sim.done) flyRival(ghost, 0.5);
+            }
+            const next = () => ghosts.filter((g) => g.sim && !g.sim.done).sort((a, b) => a.sim.t - b.sim.t)[0];
+            for (let g = next(); g && performance.now() < until; g = next()) flyRival(g, 0.1);
+        }
+
+        // --- Ghosts on screen ---
+        function ghostModel(mark) {
+            const model = new THREE.Group();
+            const material = new THREE.MeshStandardMaterial({ color: mark, emissive: mark, emissiveIntensity: 0.25,
+                transparent: true, opacity: 0.45, flatShading: true, roughness: 0.6, depthWrite: false });
+            const plane = aircraftGroup.children.find((c) => c !== debugCollisionBox);
+            const copy = plane.clone();
+            copy.traverse((child) => {
+                if (!child.isMesh) return;
+                child.visible = child.material !== FIGHTER_DISC;
+                child.material = material;
+                child.castShadow = child.receiveShadow = false;
+                child.renderOrder = 4;
+            });
+            model.add(copy);
+            model.userData.material = material;
+            return model;
+        }
+
+        function removeGhosts() {
+            for (const g of ghosts) {
+                if (!g.mesh) continue;
+                scene.remove(g.mesh);           // its shapes are the plane's own
+                g.mesh.userData.material.dispose();
+                g.tag.remove();
+            }
+            ghosts = [];
+        }
+
+        let gapsShown = 0;
+        function updateGhosts() {
+            const show = !!run && CONFIG.ghosts && !lab;
+            const lines = [];
+            for (const g of ghosts) {
+                if (!g.mesh) {
+                    if (!show || !g.track.length) continue;
+                    scene.add(g.mesh = ghostModel(g.mark));
+                    g.tag = document.getElementById('ghost-tags').appendChild(document.createElement('div'));
+                    g.tag.className = 'ghost-tag';
+                    g.tag.textContent = g.label;
+                }
+                const at = (run?.t || 0) * TRACK_HZ;
+                const i = Math.min(Math.floor(at), g.track.length - 2);
+                const over = at > g.track.length - 1;      // finished, or crashed
+                const pose = between(g.track[Math.max(0, i)], g.track[Math.max(0, i) + 1] || g.track[0], THREE.MathUtils.clamp(at - i, 0, 1));
+                const away = Math.hypot(pose.x - flight.x, pose.y - flight.y, pose.z - flight.z);
+                g.mesh.visible = show && !over;
+                g.mesh.position.set(pose.x, pose.y, pose.z);
+                aircraftAttitude({ ...pose, g: 1 }, g.mesh.quaternion);
+                // See-through when it is in the same place as the plane.
+                g.mesh.userData.material.opacity = 0.12 + 0.38 * smoothstep(4, 30, away);
+                const p = g.mesh.position.clone().project(camera);
+                const seen = g.mesh.visible && p.z < 1 && Math.abs(p.x) < 1 && Math.abs(p.y) < 1 && away > 12;
+                g.tag.hidden = !seen;
+                if (seen) g.tag.style.transform = `translate(${(p.x + 1) / 2 * viewSize.width}px, ${(1 - p.y) / 2 * viewSize.height}px) translateX(-50%)`;
+                if (show && !run.finished) lines.push([g, over && g.crashed ? null : (pose.z - flight.z) / flight.v]);
+            }
+            if (!show || run.finished || countdown > 0 || performance.now() - gapsShown < 250) return;
+            gapsShown = performance.now();
+            // Seconds this player is ahead (+) or behind (-).
+            document.getElementById('race-gaps').replaceChildren(...lines.map(([g, gap]) => {
+                const li = document.createElement('li');
+                li.style.setProperty('--mark', g.mark);
+                li.textContent = gap === null ? `${g.label} crashed` : `${g.label} ${gap >= 0 ? '+' : '\u2212'}${Math.abs(gap).toFixed(1)} s`;
+                return li;
+            }));
+        }
+
+        // A chequered banner across the canyon and a stripe on the water below it.
+        // Neither is solid.
+        let chequers = null;
+        function buildGate() {
+            if (gate) {
+                scene.remove(gate);
+                gate.traverse((child) => child.geometry?.dispose());
+            }
+            if (!chequers) {
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 2;
+                const pen = canvas.getContext('2d');
+                pen.fillStyle = '#f2f2ee';
+                pen.fillRect(0, 0, 2, 2);
+                pen.fillStyle = '#15171a';
+                pen.fillRect(0, 0, 1, 1);
+                pen.fillRect(1, 1, 1, 1);
+                const map = new THREE.CanvasTexture(canvas);
+                map.magFilter = THREE.NearestFilter;
+                map.wrapS = map.wrapT = THREE.RepeatWrapping;
+                map.colorSpace = THREE.SRGBColorSpace;
+                chequers = new THREE.MeshStandardMaterial({ map, side: THREE.DoubleSide, roughness: 0.9 });
+            }
+            const z = -run.course;
+            const { center } = canyonColumn(z);
+            gate = new THREE.Group();
+            const strip = (y, size, flat) => {
+                const left = center - getWallOffset(z, y, -1) - 12;
+                const right = center + getWallOffset(z, y, 1) + 12;
+                const shape = new THREE.PlaneGeometry(right - left, size);
+                const uv = shape.getAttribute('uv');
+                for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * (right - left) / size);
+                const mesh = new THREE.Mesh(shape, chequers);
+                mesh.position.set((left + right) / 2, y, z);
+                if (flat) mesh.rotation.x = -Math.PI / 2;
+                gate.add(mesh);
+            };
+            strip(84, 12, false);
+            strip(WATER_LEVEL + 0.6, 12, true);
+            scene.add(gate);
+        }
+
+        // --- The end of a flight ---
+        function showEnd(finished) {
+            const el = (id) => document.getElementById(id);
+            el('end-title').textContent = finished ? 'FINISHED!' : 'CRASHED!';
+            el('end-title').style.color = finished ? '#8be58f' : '';
+            el('end-hint').hidden = finished;
+            el('end-time').hidden = !finished;
+            el('end-time').textContent = finished ? `Time: ${run.t.toFixed(2)} s` : '';
+            el('end-saved').textContent = '';
+            el('final-score').textContent = Math.floor(score);
+            el('end-scores-btn').hidden = !(run?.daily && onSite);
+            el('game-over').style.display = 'flex';
+        }
+
+        function crossLine() {
+            gameOver = true;
+            showEnd(true);
+            finishRun();
+        }
+
+        // Save a flight that counts: by hand from the start, in the canyon of the day,
+        // and under one set of rules throughout.
+        function finishRun() {
+            if (!run || !run.daily || !run.byHand || !onSite) return;
+            if (run.t < 3 || run.t > TRACK_SECONDS || run.rules !== courseRules()) return;
+            unsaved = { key: run.key, day: run.day, canyon: run.canyon, plane: run.plane, rules: run.rules,
+                time: +run.t.toFixed(4), track: encodeTrack(run.samples) };
+            if (playerName()) saveFlight();
+            else openScores('Give yourself a name to put this flight on the list. Everyone can see it.');
+        }
+
+        const recall = (name) => { try { return localStorage.getItem(name); } catch { return null; } };
+        const playerName = () => recall('canyon-player-name') || '';
+        let guestId = null;
+        function playerId() {
+            guestId ??= recall('canyon-player') || ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, (c) =>
+                (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+            remember('canyon-player', guestId);
+            return guestId;
+        }
+
+        async function askFlights(query, body) {
+            const res = await fetch(FLIGHTS_API + query, body && {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const answer = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(answer.error || `error ${res.status}`);
+            return answer;
+        }
+
+        const ordinal = (n) => n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+        async function saveFlight() {
+            const sent = unsaved;
+            if (!sent) return;
+            unsaved = null;
+            const say = (text) => {
+                if (run?.key === sent.key && gameOver) document.getElementById('end-saved').textContent = text;
+                document.getElementById('scores-status').textContent = text;
+            };
+            say('Saving\u2026');
+            try {
+                const { key, ...flown } = sent;
+                const res = await askFlights('', { ...flown, player: playerId(), name: playerName() });
+                remember('canyon-my-flights', JSON.stringify([res.id, ...myFlights()].slice(0, 200)));
+                say(`You are ${ordinal(res.raceRank)} in the race, ${ordinal(res.scoreRank)} on score.`);
+                if (run?.key === key) {
+                    await loadBoard(run, true);
+                    if (!document.getElementById('scores').hidden) listScores();
+                }
+            } catch (e) {
+                unsaved ??= sent;       // the Save button tries again
+                say(`Not saved: ${e.message}`);
+            }
+        }
+        function myFlights() {
+            try { return JSON.parse(recall('canyon-my-flights')) || []; } catch { return []; }
+        }
+
+        // --- The lists, and ghosts of players ---
+        async function loadBoard(of, again = false) {
+            if (!again && boardData?.key === of.key) return boardData;
+            try {
+                const { race, score: byScore } = await askFlights(`?${of.key}`);
+                boardData = { key: of.key, race, score: byScore };
+            } catch (e) {
+                boardData = { key: '', race: [], score: [], error: e.message };
+            }
+            return boardData;
+        }
+
+        const tracks = new Map();
+        async function addPlayerGhosts(data) {
+            const mine = run;
+            if (!mine || data.key !== mine.key || !CONFIG.ghosts) return;
+            const own = myFlights();
+            const best = data.race.find((f) => own.includes(f.id));
+            const other = chosenGhost?.key === mine.key ? chosenGhost : data.race.find((f) => !own.includes(f.id));
+            const wanted = [];
+            if (other) wanted.push({ id: other.id, label: own.includes(other.id) ? 'You' : other.name, mark: '#7ee08a', crashed: !other.finished });
+            if (best && best.id !== other?.id) wanted.push({ id: best.id, label: 'Your best', mark: '#ffffff', crashed: !best.finished });
+            for (const g of wanted) {
+                try {
+                    if (!tracks.has(g.id)) tracks.set(g.id, decodeTrack((await askFlights(`?track=${g.id}`)).track));
+                    if (run === mine) ghosts.push({ ...g, track: tracks.get(g.id) });
+                } catch { /* gone meanwhile */ }
+            }
+        }
+
+        let board = 'race';
+        let pausedBefore = false;
+        async function openScores(message = '') {
+            const el = (id) => document.getElementById(id);
+            if (el('scores').hidden) pausedBefore = paused;
+            paused = true;
+            const name = (id) => el(id).selectedOptions[0]?.textContent || '';
+            el('scores-title').textContent = `Today's ${name('canyon-type').toLowerCase()}`;
+            el('scores-about').textContent = `${name('plane')}${CONFIG.hardTurns ? ', hard turns cost more speed' : ''}. `
+                + 'Fly the canyon of the day by hand from the start to get on the list.';
+            el('player-name').value = playerName();
+            el('scores-status').textContent = message;
+            el('scores').hidden = false;
+            el('scores-list').replaceChildren();
+            if (!run) return;
+            await loadBoard(run, true);
+            listScores();
+        }
+
+        function closeScores() {
+            document.getElementById('scores').hidden = true;
+            paused = pausedBefore;
+        }
+
+        function listScores() {
+            const el = (id) => document.getElementById(id);
+            for (const b of document.querySelectorAll('[data-board]')) b.classList.toggle('on', b.dataset.board === board);
+            const own = myFlights();
+            const list = boardData[board];
+            if (boardData.error) el('scores-status').textContent = `Could not load the list: ${boardData.error}`;
+            el('scores-list').replaceChildren(...list.map((f, i) => {
+                const tr = document.createElement('tr');
+                tr.classList.toggle('mine', own.includes(f.id));
+                const cell = (text) => { tr.appendChild(document.createElement('td')).textContent = text; };
+                cell(`${i + 1}.`);
+                cell(f.name);
+                cell(board === 'score' ? f.score
+                    : f.finished ? `${f.time.toFixed(2)} s` : `crashed at ${Math.floor(f.distance / run.course * 100)}%`);
+                const last = tr.appendChild(document.createElement('td'));
+                const pick = last.appendChild(document.createElement('button'));
+                pick.type = 'button';
+                pick.textContent = 'Race';
+                pick.addEventListener('click', () => {
+                    chosenGhost = { ...f, key: run.key };
+                    closeScores();
+                    startRace();
+                });
+                if (onDrafts) {
+                    const gone = last.appendChild(document.createElement('button'));
+                    gone.type = 'button';
+                    gone.textContent = '\u2715';
+                    gone.title = 'Remove this flight (owner only)';
+                    gone.addEventListener('click', async () => {
+                        try {
+                            await askFlights('', { remove: f.id });
+                            await loadBoard(run, true);
+                            listScores();
+                        } catch (e) { el('scores-status').textContent = `Not removed: ${e.message}`; }
+                    });
+                }
+                return tr;
+            }));
+            if (!list.length && !boardData.error) {
+                el('scores-list').appendChild(document.createElement('tr')).appendChild(document.createElement('td')).textContent
+                    = 'No flights yet today. Be the first.';
+            }
+        }
+
+        // Take the stick and start again from the top of the canyon.
+        async function startRace() {
+            paused = false;
+            const phone = !document.getElementById('tilt-btn').hidden;
+            if (phone && !tilt.on) {
+                await startTilt();
+                if (!tilt.on) return;       // the button says why
+            }
+            setAutopilotMode('off');
+            restartGame();
+        }
+
+        function setupRace() {
+            const el = (id) => document.getElementById(id);
+            const press = (id, work) => el(id).addEventListener('click', (e) => {
+                e.currentTarget.blur();     // or Space would press it again, not shoot
+                work();
+            });
+            press('race-btn', startRace);
+            press('scores-btn', () => openScores());
+            press('end-scores-btn', () => openScores());
+            press('scores-close', closeScores);
+            for (const b of document.querySelectorAll('[data-board]')) b.addEventListener('click', () => {
+                board = b.dataset.board;
+                if (boardData) listScores();
+            });
+            el('scores-name').addEventListener('submit', (e) => {
+                e.preventDefault();
+                const name = el('player-name').value.trim();
+                if (!name) return;
+                remember('canyon-player-name', name);
+                el('player-name').blur();
+                if (unsaved) saveFlight();
+                else el('scores-status').textContent = 'Your next flight goes on the list under this name.';
+            });
+            el('show-ghosts').addEventListener('change', (e) => {
+                CONFIG.ghosts = e.target.checked;
+                remember('canyon-ghosts', CONFIG.ghosts ? 'on' : 'off');
+                el('race-gaps').replaceChildren();
+                e.target.blur();
+            });
+            el('hard-turns').addEventListener('change', (e) => {
+                CONFIG.hardTurns = e.target.checked;
+                remember('canyon-hard-turns', CONFIG.hardTurns ? 'on' : 'off');
+                e.target.blur();
+                restartGame();      // the rivals fly by the same rules
+            });
+            startRun();
+        }
+
         // ---------------------------------------------------------------------
         // Asset lab
         // ---------------------------------------------------------------------
@@ -6852,7 +7563,7 @@
             });
             // Typing a comment must not fly the plane.
             for (const type of ['keydown', 'keyup']) {
-                document.addEventListener(type, (e) => { if (lab) e.stopImmediatePropagation(); }, true);
+                document.addEventListener(type, (e) => { if (lab || e.target.id === 'player-name') e.stopImmediatePropagation(); }, true);
             }
             // A tap marks a spot; anything longer or moving turns the plane.
             let down = null;
@@ -6880,8 +7591,10 @@
             const delta = Math.min((currentTime - lastTime) / 1000, 0.1);
             lastTime = currentTime;
 
-            if (!gameOver && !paused) {
+            updateRivals();
+            if (!gameOver && !paused && !countingDown(delta)) {
                 updateAircraft(delta);
+                recordRun(delta);
                 propellers.forEach((p) => { p.rotation.z -= delta * 23; });
                 updateFlightReadout();
                 updateCanyon();
@@ -6893,6 +7606,7 @@
                 updateScore(delta);
                 updateCounter();
                 if (crashPoint >= 0) triggerDeath();
+                else if (run?.finished && run.daily && run.byHand) crossLine();
                 updateCollisionShape();
             }
 
@@ -6901,6 +7615,8 @@
             if (skybox && aircraft) {
                 skybox.position.copy(aircraft.position);
             }
+
+            updateGhosts();
 
             // Advance the animated water surface (keeps shimmering when paused, but a
             // crash is a still picture).

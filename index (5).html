@@ -327,8 +327,8 @@
             <label for="plane">Plane (or press F):</label>
             <select id="plane"></select>
 
-            <label for="plane-size">Plane size: <span id="plane-size-value" class="value-display">1.0</span>x</label>
-            <input type="range" id="plane-size" min="0.5" max="2.5" step="0.1" value="1">
+            <label for="plane-size">Plane size: <span id="plane-size-value" class="value-display">1.5</span>x</label>
+            <input type="range" id="plane-size" min="0.5" max="2.5" step="0.1" value="1.5">
 
             <div id="plane-tuning" hidden>
                 <label for="plane-speed">Speed: <span id="plane-speed-value" class="value-display"></span>x</label>
@@ -350,7 +350,7 @@
             </select>
 
             <div class="checkbox-container">
-                <input type="checkbox" id="show-objects" checked>
+                <input type="checkbox" id="show-objects">
                 <label for="show-objects">Trees and Boulders</label>
             </div>
 
@@ -1905,8 +1905,8 @@
             lodLevel: 12,
             canyon: 'desert',       // key into TERRAINS
             plane: 'f22',           // 'f22' or a key into FIGHTERS
-            planeSize: 1,           // size of every plane against the world
-            objects: true,          // trees and boulders
+            planeSize: 1.5,         // size of every plane against the world
+            objects: false,         // trees and boulders
             timeOfDay: 'morning',
             autopilotMode: 'beta',  // 'off', 'beta' (see AGGRESSION) or a key into PILOTS
             aggression: 'balanced', // key into AGGRESSION: how close to the walls it flies
@@ -5122,7 +5122,8 @@
             try {
                 const size = Number(localStorage.getItem('canyon-plane-size'));
                 if (size >= 0.5 && size <= 2.5) CONFIG.planeSize = size;
-                CONFIG.objects = localStorage.getItem('canyon-objects') !== 'off';
+                const objects = localStorage.getItem('canyon-objects');
+                if (objects) CONFIG.objects = objects === 'on';
                 if (localStorage.getItem('canyon-seed') === 'daily') CONFIG.seed = 'daily';
             } catch { /* storage blocked */ }
             showWorldSettings();

@@ -4981,13 +4981,25 @@
                         rings[end].forEach((p, k) => tri(solid, hub, p, rings[end][(k + 1) % n], middle(rings[next]), color));
                     }
                 },
+                // Trunk or pod that lies off the centre line, from rings of corners [x, y, z],
+                // so that its ends can be raked any way. pair, mouth: as in body(). b: the
+                // colour of the faces listed in `under`; face k starts at corner k.
+                duct(c, rings, o = {}) {
+                    for (const side of sides(o)) {
+                        const corners = rings.map((ring) => ring.map(([x, y, z]) => [side * x, y, z]));
+                        skin(solid, corners, (i, k) => o.under?.includes(k) ? o.b : pick(c, i),
+                            o.front ?? pick(c, 0), o.back ?? pick(c, rings.length - 2), !o.mouth);
+                        if (o.mouth) intake(corners[0], o.mouth, pick(c, 0));
+                    }
+                },
                 // Blown glass, unless it says how many sides it has: then flat panes.
                 canopy(stations, o = {}) {
                     kit.body(0, o.n ? stations : smoothStations(stations, 5), { n: 16, to: glass, ...o });
                 },
 
                 // Wings and tailplanes, both sides. Sections from root to tip:
-                // [x, y, leading edge z, trailing edge z]. t: thickness / chord.
+                // [x, y, leading edge z, trailing edge z]. t: thickness / chord, which a
+                // section can set for itself as its fifth number.
                 wing(c, sections, o = {}) {
                     for (const side of [1, -1]) kit.blade(c, sections, { ...o, side });
                 },
@@ -4996,9 +5008,9 @@
                     for (const side of sides(o)) kit.blade(c, sections, { ...o, side, upright: true });
                 },
                 blade(c, sections, o) {
-                    const rings = sections.map(([s, q, le, te]) => {
+                    const rings = sections.map(([s, q, le, te, thick]) => {
                         const chord = te - le;
-                        const t = chord * (o.t || 0.08) / 2;
+                        const t = chord * (thick || o.t || 0.08) / 2;
                         return AIRFOIL.map(([f, d]) =>
                             o.upright ? [o.side * (q + d * t), s, le + f * chord] : [o.side * s, q + d * t, le + f * chord]);
                     });
@@ -5019,8 +5031,8 @@
                     decal.kind = kind;
                     for (const side of [1, -1]) for (const face of [1, -1]) {
                         if (o.where === 'left' && side !== -face) continue;
-                        const rings = sections.map(([s, y, front, back]) => AIRFOIL.slice(0, 4).map(([c, d]) =>
-                            [s, y + face * (d * (back - front) * (o.t || 0.08) / 2 + 0.003), front + c * (back - front)]));
+                        const rings = sections.map(([s, y, front, back, thick]) => AIRFOIL.slice(0, 4).map(([c, d]) =>
+                            [s, y + face * (d * (back - front) * (thick || o.t || 0.08) / 2 + 0.003), front + c * (back - front)]));
                         for (let i = 0; i + 1 < rings.length; i++) for (let k = 0; k < 3; k++) {
                             const [a, b, c, d] = [rings[i][k], rings[i][k + 1], rings[i + 1][k], rings[i + 1][k + 1]];
                             // Underneath, skin() runs round the other way and cuts each panel
@@ -5397,15 +5409,33 @@
             } },
             f35: { era: 'Modern', name: 'F-35 Lightning II', size: [15.7, 10.7], speed: 5.6, roll: 290, build(k) {
                 const [grey, dark, edge] = [0x6c7379, 0x555c62, 0x848b90];
-                k.body([edge, grey, grey, grey, dark, grey], [[0, -0.05, 0.06, 0.04], [1.5, 0, 0.5, 0.36], [3.6, 0.1, 0.82, 0.68], [6, 0.16, 0.95, 0.86], [9.5, 0.12, 1.05, 0.84], [12.3, 0.08, 0.86, 0.7], [13.6, 0.05, 0.66, 0.6]], { n: 6, b: dark });
-                k.canopy([[2.2, 0.42, 0.28, 0.06], [3.2, 0.82, 0.44, 0.38], [4.2, 0.95, 0.46, 0.38], [6, 0.94, 0.3, 0.16]]);
-                k.body([edge, grey, dark], [[4.3, 0, 0.3, 0.56], [6, 0, 0.5, 0.66], [10, 0, 0.66, 0.5], [13.6, 0.05, 0.5, 0.2]], { x: 1.15, pair: true, sq: 4, b: dark, front: 0x17181a });
+                // Fuselage with a chine: [z, half width, top, chine y, bottom]. The nose is an
+                // ogive that droops a little; the top runs under the canopy, then the spine.
+                k.loft([edge, edge, grey, grey, grey, grey, grey, grey, grey, grey, dark, grey], [
+                    [0, 0.02, -0.14, -0.16, -0.18], [0.3, 0.18, 0.07, -0.12, -0.32], [0.7, 0.35, 0.24, -0.07, -0.47], [1.2, 0.48, 0.37, 0, -0.6],
+                    [2, 0.59, 0.53, 0.08, -0.7], [3, 0.71, 0.64, 0.16, -0.75], [4, 0.83, 0.82, 0.23, -0.81], [5, 0.97, 1.1, 0.3, -0.84],
+                    [6.2, 1, 1.09, 0.36, -0.95], [9, 1, 0.99, 0.36, -1], [11.4, 0.98, 0.92, 0.3, -1], [12.8, 0.84, 0.8, 0.2, -0.82], [13.8, 0.66, 0.66, 0.08, -0.52]
+                ].map(([z, w, top, mid, low]) => [z, [[0, top], [0.3 * w, top], [0.74 * w, mid + (top - mid) * 0.62], [w, mid],
+                    [0.84 * w, mid + (low - mid) * 0.55], [0.44 * w, low], [0, low]]]), { b: dark, from: 4 });
+                k.canopy([[1.85, 0.5, 0.2, 0.05], [2.6, 0.64, 0.47, 0.38], [3.6, 0.74, 0.54, 0.48], [4.4, 0.82, 0.46, 0.38], [5.2, 0.96, 0.28, 0.14]]);
+                // Intake trunks. The lip is raked: its upper outer corner reaches furthest
+                // forward, and it runs back from there to a notch against the fuselage.
+                // Corners: inner top, outer edge, lower edge, inner bottom.
+                k.duct([edge, grey, grey, grey, dark, grey], [
+                    [[1.01, 0.27, 5], [1.47, 0.06, 4.25], [1.17, -0.6, 4.85], [0.62, -0.58, 5.55]],
+                    [[0.86, 0.41, 5.3], [1.69, 0.12, 4.8], [1.38, -0.86, 5.4], [0.38, -0.94, 6]],
+                    [[0.8, 0.46, 7], [1.78, 0.14, 7], [1.42, -0.98, 7], [0.38, -0.975, 7]],
+                    [[0.8, 0.44, 10.5], [1.75, 0.12, 10.5], [1.3, -0.98, 10.5], [0.38, -1.01, 10.5]],
+                    [[0.8, 0.36, 12.5], [1.6, 0.1, 12.5], [1.15, -0.78, 12.5], [0.34, -0.87, 12.5]],
+                    [[0.7, 0.24, 14.5], [1.35, 0.08, 14.5], [1.15, -0.12, 14.5], [0.72, -0.16, 14.5]]
+                ], { pair: true, b: dark, under: [2, 3], mouth: 0.3 });
                 k.jet(0, 0.05, 14.5, 0.62, { l: 1 });
-                const w = [[1, 0.2, 5, 11.9], [1.8, 0.2, 6.6, 11.9], [4.9, 0.16, 9.4, 11.2], [5.35, 0.15, 10, 11]];
-                k.wing([grey, dark, edge], w, { b: dark, t: 0.05 });
-                k.mark('usaGrey', w, 3.5, 0.5, { where: 'left', t: 0.05 });
-                k.wing([dark, edge], [[1.4, 0.05, 12.3, 14.9], [3.2, 0.05, 13.9, 15.5], [3.45, 0.05, 14.3, 15.4]], { b: dark, t: 0.045 });
-                k.fin([dark, dark, edge], [[0.2, 1.45, 10.6, 13.5], [1, 1.75, 11.5, 13.9], [2.2, 2.2, 12.9, 14.5], [2.4, 2.28, 13.3, 14.5]], { pair: true, t: 0.045 });
+                // The wing is deep at the root, where it grows out of the trunks.
+                const w = [[1.3, -0.07, 6.5, 12.5, 0.13], [2.05, 0.01, 7.6, 12.35, 0.1], [2.9, 0.08, 8.25, 12.15, 0.07], [4.95, 0.13, 9.75, 11.6], [5.35, 0.13, 10.1, 11.5]];
+                k.wing([grey, grey, dark, edge], w, { b: dark, t: 0.05 });
+                k.mark('usaGrey', w, 3.9, 0.5, { where: 'left', t: 0.05 });
+                k.wing([dark, edge], [[1, 0.05, 12.1, 15.7], [3.35, 0.05, 14, 15.1], [3.63, 0.05, 14.25, 15]], { b: dark, t: 0.045 });
+                k.fin([dark, dark, edge], [[0.1, 1.32, 11.6, 14], [0.9, 1.6, 12.3, 14.3], [2.25, 2.12, 13.45, 14.85], [2.45, 2.2, 13.7, 14.9]], { pair: true, t: 0.045 });
             } },
             cub: { era: 'Civilian', name: 'Piper J-3 Cub', size: [6.83, 10.74], speed: 1.6, roll: 110, build(k) {
                 const [yellow, black, steel] = [0xe8a817, 0x1c1c1e, 0x8d9296];

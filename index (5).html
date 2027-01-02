@@ -83,7 +83,7 @@
 
         #hud {
             position: absolute;
-            top: 190px;
+            top: 225px;
             left: 20px;
             color: white;
             font-size: 18px;
@@ -114,6 +114,19 @@
             cursor: pointer;
         }
 
+        #race label { display: block; margin-top: 8px; }
+
+        #race select {
+            max-width: 170px;
+            padding: 5px 6px;
+            border: none;
+            border-radius: 6px;
+            background: rgba(0, 0, 0, 0.45);
+            color: white;
+            font-size: 15px;
+        }
+
+        #race option { background: #14181c; }
         #race button:hover { background: rgba(0, 0, 0, 0.7); }
         #race ol { list-style: none; margin-top: 8px; font-variant-numeric: tabular-nums; line-height: 1.5; }
         #race li::before { content: '\25CF  '; color: var(--mark, white); }
@@ -496,6 +509,7 @@
         <div id="race">
             <button id="race-btn" type="button">Race</button>
             <button id="scores-btn" type="button" hidden>Scores</button>
+            <label>Ghost <select id="ghost-pilot"></select></label>
             <ol id="race-gaps"></ol>
         </div>
         <div id="big-note" role="status"></div>
@@ -565,11 +579,6 @@
                 <option value="aggressive">Aggressive - low, along the walls</option>
                 <option value="insane">Insane - wingtips on the rock</option>
             </select>
-
-            <div class="checkbox-container">
-                <input type="checkbox" id="show-ghosts" checked>
-                <label for="show-ghosts">Ghosts to race against</label>
-            </div>
 
             <div class="checkbox-container">
                 <input type="checkbox" id="hard-turns">
@@ -2158,7 +2167,7 @@
             aggression: 'balanced', // key into AGGRESSION: how close to the walls it flies
             visualDebugging: false,
             showHud: false,         // flight info, top left
-            ghosts: true,           // show the planes to race against
+            ghost: 'ace',           // whom to race: see ghostChoices
             hardTurns: false,       // hard turns cost a lot of speed
             seed: 'random'          // which canyon each flight gets, see rollCanyon
         };
@@ -3005,8 +3014,7 @@
         }
         function getAggression() {
             if (rivalFlying) return rivalFlying;
-            // By hand on the canyon of the day, everyone starts on the same line.
-            if (CONFIG.seed === 'daily' && CONFIG.autopilotMode === 'off') return AGGRESSION.balanced;
+            if (leadIn) return AGGRESSION.balanced;     // the same start for everyone
             return PILOTS[CONFIG.autopilotMode] || AGGRESSION[CONFIG.aggression] || AGGRESSION.balanced;
         }
 
@@ -5514,7 +5522,7 @@
                 if (res.ok) tuning = (await res.json()).planes || {};
             } catch { /* offline: the defaults will do */ }
             applyTuning();
-            if (run && run.rules !== courseRules()) restartGame();      // barely begun
+            if (run && run.rules !== courseRules()) endRun();
             if (hostname !== 'drafts.lloyd.studio') return;
 
             const note = document.getElementById('plane-tuning-note');
@@ -5653,7 +5661,7 @@
             setPlane(key);
             try { localStorage.setItem('canyon-plane', key); } catch { /* storage blocked */ }
             replanAutopilotPath(true);
-            if (gameOver || CONFIG.seed === 'daily' || findContact(flight) >= 0) restartGame();
+            if (gameOver || findContact(flight) >= 0) restartGame();
             else endRun();      // a race is flown in one plane
         }
 
@@ -5681,7 +5689,8 @@
                 scatterObjects(segment);
             }
             replanAutopilotPath(true);
-            if (!gameOver) restartGame();   // the rivals have to see them too
+            if (!gameOver && findContact(flight) >= 0) restartGame();
+            else endRun();      // the ghost has not seen them
         }
 
         function remember(name, value) {
@@ -5694,7 +5703,7 @@
             document.getElementById('show-objects').checked = CONFIG.objects;
             document.getElementById('canyon-seed').value = CONFIG.seed;
             document.getElementById('weather').value = CONFIG.weather;
-            document.getElementById('show-ghosts').checked = CONFIG.ghosts;
+            showRaceMenu();
             document.getElementById('hard-turns').checked = CONFIG.hardTurns;
             // The canyon of the day is the same for everybody, these included.
             const fixed = CONFIG.seed === 'daily';
@@ -5706,7 +5715,7 @@
             CONFIG.objects = false;
             try {
                 CONFIG.seed = localStorage.getItem('canyon-seed') === 'daily' ? 'daily' : CONFIG.seed;
-                CONFIG.ghosts = localStorage.getItem('canyon-ghosts') !== 'off';
+                CONFIG.ghost = localStorage.getItem('canyon-ghost') || CONFIG.ghost;
                 CONFIG.hardTurns = localStorage.getItem('canyon-hard-turns') === 'on';
                 const size = Number(localStorage.getItem('canyon-plane-size'));
                 if (size >= 0.5 && size <= 2.5) CONFIG.planeSize = size;
@@ -6192,7 +6201,7 @@
                 chooseObjects(e.target.checked);
                 e.target.blur();
             });
-            document.getElementById('restart-btn').addEventListener('click', restartGame);
+            document.getElementById('restart-btn').addEventListener('click', () => (raceAgain ? startRace() : restartGame()));
 
             // Value display updates
             document.getElementById('canyon-lod').addEventListener('input', (e) => {
@@ -6223,9 +6232,7 @@
             CONFIG.autopilotMode = mode;
             if (mode !== 'off') {
                 lastAutopilot = mode;
-                if (run) run.byHand = false;
-                if (countdown > 0) bigNote('');
-                countdown = 0;
+                if (leadIn || (run && !run.finished)) endRun();     // races are flown by hand
             }
             // Only the plain autopilot goes by the aggressiveness setting.
             document.getElementById('aggression').disabled = mode in PILOTS;
@@ -6471,7 +6478,9 @@
             }
         }
 
-        function restartGame() {
+        function restartGame(racing = false) {
+            endRun();
+            if (racing) leadIn = { z: 0 };      // who flies first decides the starting line
             // Reset state
             score = 0;
             gameOver = false;
@@ -6497,7 +6506,6 @@
             updateCounter();
             document.getElementById('game-over').style.display = 'none';
             crashPoint = -1;
-            startRun();
         }
 
         function updateHUD() {
@@ -6589,7 +6597,7 @@
         function updateAircraft(delta) {
             const pos = aircraft.position;
             const requested = 50 * planeSpeed();      // units/sec
-            const autopilot = CONFIG.autopilotMode !== 'off';
+            const autopilot = CONFIG.autopilotMode !== 'off' || !!leadIn;
 
             updateAutopilotPath(flight.z);
             if (autopilot) {
@@ -6624,9 +6632,10 @@
                     cmd.thrust = FLIGHT.THRUST;
                 }
                 // The stick always overrides the autopilot.
-                if (keys['a']) cmd.rollRate = -FLIGHT.ROLL_RATE;
+                if (leadIn) { /* not before the race is on */ }
+                else if (keys['a']) cmd.rollRate = -FLIGHT.ROLL_RATE;
                 else if (keys['d']) cmd.rollRate = FLIGHT.ROLL_RATE;
-                if (keys['w'] || keys['s']) {
+                if (!leadIn && (keys['w'] || keys['s'])) {
                     cmd.lift = Math.cos(flight.gamma);
                     cmd.pull = keys['s'] ? FLIGHT.PULL : FLIGHT.PUSH;
                 }
@@ -6714,15 +6723,18 @@
         // ---------------------------------------------------------------------
         // Races, ghosts and the scores of the day
         // ---------------------------------------------------------------------
-        // Every canyon has a finish line, about a minute away at the plane's own speed,
-        // and two rivals flown by the computer. Flights by hand in the canyon of the day
-        // are recorded and saved on lloyd.studio (/api/canyon-flights), where they make
+        // The Race button works at any time. The autopilot flies through the countdown,
+        // then the player takes over, a ghost sets off from the very same spot, and the
+        // finish line is about a minute away at the plane's own speed. In the canyon of
+        // the day every race begins at the top of the canyon, so that flights compare:
+        // they are recorded and saved on lloyd.studio (/api/canyon-flights), where they make
         // the lists and can be raced against as ghosts.
         //
         // COURSE_REVISION: raise it whenever the canyons or the flying change, so that
         // new flights are not compared with old ones.
-        const COURSE_REVISION = 1;
+        const COURSE_REVISION = 2;
         const COURSE_SECONDS = 60;
+        const COUNTDOWN = 3;        // seconds on autopilot before a race
         const TRACK_HZ = 10;
         const TRACK_SECONDS = 180;
         const SAMPLE_BYTES = 14;    // the format is described in lloydio's canyon-flights.js
@@ -6736,16 +6748,18 @@
             pro: { label: 'Pro', mark: '#5db4ff', clear: 12, cruise: 48, hug: 0.8, grip: 1.6, throttle: 0.985 }
         };
         let rivalFlying = null;     // set while the line and the stick are a rival's
-        let run = null;             // the flight under way, see startRun
-        let ghosts = [];            // [{ label, mark, track, sim?, mesh, tag }]
+        let leadIn = null;          // during the countdown: { z } of the starting line
+        let run = null;             // the race under way, see startRun
+        let raceAgain = false;      // what the button after a crash or a finish does
+        let ghosts = [];            // [{ label, mark, track, shift, sim?, mesh, tag }], one at most
         let gate = null;
-        let countdown = 0;
-        let chosenGhost = null;     // { board, id, name }: whom the player picked
+        let chosenGhost = null;     // { key, id, name, ... }: picked from the lists
+        let playerGhost = null;     // promise of a player's flight to race against
         let boardData = null;       // { key, race, score }
         let unsaved = null;         // a recorded flight that still lacks a name
 
         function courseLength() {
-            const { speed } = FIGHTERS[CONFIG.plane] || RAPTOR;
+            const { speed } = planeStats();
             return Math.round(50 * speed * COURSE_SECONDS / 100) * 100;
         }
         function courseRules() {
@@ -6755,50 +6769,83 @@
         const boardKey = (r) => `day=${r.day}&canyon=${r.canyon}&plane=${r.plane}&rules=${r.rules}`;
         const isDaily = () => CONFIG.seed === 'daily';
 
-        // A new flight from the start of the canyon.
-        function startRun() {
-            removeGhosts();
-            run = {
-                t: 0, samples: [], from: { ...flight }, finished: false, byHand: CONFIG.autopilotMode === 'off', daily: isDaily(),
-                day: today(), canyon: CONFIG.canyon, plane: CONFIG.plane, course: courseLength(), rules: courseRules()
-            };
-            run.key = boardKey(run);
-            buildGate();
-            for (const key in RIVALS) {
-                const ghost = { ...RIVALS[key], track: [], sim: newRival(RIVALS[key]) };
-                ghosts.push(ghost);
+        // Everything that has to match for two flights to be compared.
+        function boardNow() {
+            const b = { day: today(), canyon: CONFIG.canyon, plane: CONFIG.plane, rules: courseRules() };
+            b.key = boardKey(b);
+            return b;
+        }
+
+        // The pilots on offer as [key, label]. Players only fly in the canyon of the day.
+        function ghostChoices() {
+            const list = Object.entries(RIVALS).map(([key, r]) => [key, r.label]);
+            if (isDaily() && onSite) {
+                list.push(['best', "Today's best"], ['own', 'My best']);
+                if (chosenGhost?.key === boardNow().key) list.push(['picked', chosenGhost.name]);
             }
-            if (run.daily && onSite) loadBoard(run).then(addPlayerGhosts);
-            document.getElementById('scores-btn').hidden = !(run.daily && onSite);
-            document.getElementById('race-gaps').replaceChildren();
-            bigNote('');
-            countdown = run.byHand ? 3 : 0;
+            list.push(['none', 'Nobody']);
+            return list;
+        }
+        const ghostChoice = () => (ghostChoices().some(([key]) => key === CONFIG.ghost) ? CONFIG.ghost : 'ace');
+
+        function showRaceMenu() {
+            const menu = document.getElementById('ghost-pilot');
+            menu.replaceChildren(...ghostChoices().map(([key, label]) => new Option(label, key)));
+            menu.value = ghostChoice();
+            document.getElementById('scores-btn').hidden = !(isDaily() && onSite);
+        }
+
+        // Called on every picture while the autopilot flies to the starting line.
+        function countDown() {
+            recenterTilt();
+            const left = (flight.z - leadIn.z) / (50 * planeSpeed());
+            const how = tilt.on ? 'Get ready to tilt' : 'A and D bank, W and S dive and climb';
+            if (left > 0) bigNote(String(Math.ceil(left)), how);
+            else startRun();
+        }
+
+        // Over to the player.
+        function startRun() {
+            leadIn = null;
+            score = 0;
+            const start = { ...flight };
+            run = { ...boardNow(), t: 0, samples: [], start, from: start, finished: false, daily: isDaily(), course: courseLength() };
+            buildGate();
+            addGhost();
+            bigNote('Go!');
+            const mine = run;
+            setTimeout(() => { if (run === mine && !run.finished) bigNote(''); }, 800);
+        }
+
+        async function addGhost() {
+            const mine = run;
+            const choice = ghostChoice();
+            if (choice === 'none') return;
+            const player = choice in RIVALS ? null : await playerGhost;
+            if (run !== mine || mine.finished) return;
+            if (player) {
+                ghosts.push({ ...player, shift: mine.start.z });
+            } else {
+                // Nobody has flown here yet: then it is the Ace.
+                const pilot = RIVALS[choice] || RIVALS.ace;
+                ghosts.push({ ...pilot, track: [], shift: 0, sim: newRival(pilot, mine.start) });
+            }
         }
 
         // No race any more, just flying.
         function endRun() {
-            run = null;
+            run = leadIn = null;
             removeGhosts();
             if (gate) scene.remove(gate);
             gate = null;
             document.getElementById('race-gaps').replaceChildren();
+            bigNote('');
         }
 
         function bigNote(text, small = '') {
             const el = document.getElementById('big-note');
             el.textContent = text;
             if (small) el.appendChild(document.createElement('small')).textContent = small;
-        }
-
-        // 3, 2, 1: the plane hangs at the start while the player gets ready.
-        function countingDown(delta) {
-            if (countdown <= 0) return false;
-            countdown -= delta;
-            const how = tilt.on ? 'Tilt to steer' : 'A and D bank, W and S dive and climb';
-            bigNote(countdown > 0 ? String(Math.ceil(countdown)) : '', countdown > 0 ? how : '');
-            recenterTilt();
-            updateAircraft(0);      // no time passes, but the camera takes its place
-            return countdown > 0;
         }
 
         const SAMPLE_KEYS = ['x', 'y', 'z', 'heading', 'gamma', 'roll'];
@@ -6812,26 +6859,41 @@
         function recordRun(delta) {
             if (!run || run.finished) return;
             let f = 1;
-            if (-flight.z >= run.course) {
-                f = THREE.MathUtils.clamp((-run.course - run.from.z) / (flight.z - run.from.z), 0, 1);
+            const line = run.start.z - run.course;
+            if (flight.z <= line) {
+                f = THREE.MathUtils.clamp((line - run.from.z) / (flight.z - run.from.z), 0, 1);
                 run.finished = true;
             }
             const end = run.t + delta * f;
             const stick = tilt.on ? [tilt.bank / TILT.MAX_BANK, tilt.climb / FLIGHT.MAX_CLIMB]
                 : [(keys['d'] ? 1 : 0) - (keys['a'] ? 1 : 0), (keys['s'] ? 1 : 0) - (keys['w'] ? 1 : 0)];
             const note = (t) => run.samples.push({ ...between(run.from, flight, (t - run.t) / delta), stick });
-            if (run.byHand) {
-                while (run.samples.length / TRACK_HZ < end) note(run.samples.length / TRACK_HZ);
-                if (run.finished || crashPoint >= 0) note(end);
-            }
+            while (run.samples.length / TRACK_HZ < end) note(run.samples.length / TRACK_HZ);
+            if (run.finished || crashPoint >= 0) note(end);
             run.t = run.finished ? end : run.t + delta;
             run.from = { ...flight };
-            if (run.finished && !(run.daily && run.byHand)) {
-                bigNote(`${run.t.toFixed(2)} s`, 'Finish line');
-                setTimeout(() => { if (run?.finished) bigNote(''); }, 3500);
+            if (run.finished && !run.daily) {       // and the flight goes on
+                const mine = run;
+                bigNote(`${run.t.toFixed(2)} s`, againstGhost());
+                setTimeout(() => { if (run === mine) endRun(); }, 5000);
             }
         }
 
+        // "0.42 s behind Ace", at the finish line.
+        function againstGhost() {
+            const g = ghosts[0];
+            if (!g) return 'Finish line';
+            if (g.sim) while (!g.sim.done) flyRival(g, 5);
+            const line = run.start.z - run.course - g.shift;
+            const i = g.track.findIndex((p) => p.z <= line + 0.3);
+            if (i < 1) return `${g.label} never got here`;
+            const a = g.track[i - 1];
+            const time = g.time || (i - 1 + (line - a.z) / (g.track[i].z - a.z)) / TRACK_HZ;
+            const gap = run.t - time;
+            return `${Math.abs(gap).toFixed(2)} s ${gap <= 0 ? 'ahead of' : 'behind'} ${g.label}`;
+        }
+
+        // A track counts its distance from where the race began.
         function encodeTrack(samples) {
             const view = new DataView(new ArrayBuffer(samples.length * SAMPLE_BYTES));
             const clamp = THREE.MathUtils.clamp;
@@ -6840,7 +6902,7 @@
                 const int16 = (k, v) => view.setInt16(at + k, clamp(Math.round(v), -32768, 32767), true);
                 int16(0, s.x / 0.05);
                 int16(2, s.y / 0.01);
-                view.setUint16(at + 4, clamp(Math.round(-s.z / 0.5), 0, 65535), true);
+                view.setUint16(at + 4, clamp(Math.round((samples[0].z - s.z) / 0.5), 0, 65535), true);
                 int16(6, s.heading * 1e4);
                 int16(8, s.gamma * 1e4);
                 int16(10, s.roll * 1e4);
@@ -6864,8 +6926,13 @@
         // --- The computer's rivals ---
         // They fly the real flight model along a line of their own, worked out while the
         // player flies, a few milliseconds per picture and always ahead of the clock.
-        function newRival(pilot) {
-            const sim = { pilot, nodes: [], start: 0, need: new Map(), solved: 0, state: null, t: 0, done: false };
+        function newRival(pilot, start) {
+            const sim = { pilot, nodes: [], start: 0, need: new Map(), solved: 0, state: { ...start }, t: 0, done: false };
+            // Lay its line from there: the planner goes by where the plane is.
+            const now = { ...flight };
+            Object.assign(flight, start);
+            asRival(sim, () => replanAutopilotPath(true));
+            Object.assign(flight, now);
             return sim;
         }
 
@@ -6888,13 +6955,6 @@
             const { sim, track } = ghost;
             asRival(sim, () => {
                 const speed = 50 * planeSpeed();
-                if (!sim.state) {
-                    updateAutopilotPath(0);
-                    const p = samplePath(0);
-                    sim.state = { ...newFlightState(), x: p.x, y: p.y, heading: Math.atan(p.slope), v: speed };
-                    sim.state.roll = autopilotCommand(sim.state, {}).bank;
-                    sim.state.g = 1 / Math.cos(sim.state.roll);
-                }
                 const s = sim.state;
                 for (let n = Math.round(seconds * 120); n > 0 && !sim.done; n--) {
                     if (sim.t % 12 === 0) track.push({ x: s.x, y: s.y, z: s.z, heading: s.heading, gamma: s.gamma, roll: s.roll });
@@ -6905,20 +6965,17 @@
                     stepFlight(s, rivalCommand, 1 / 120);
                     sim.t++;
                     // A little past the line, so that they fly through it.
-                    sim.done = -s.z > run.course + speed * 1.5 || sim.t > TRACK_SECONDS * 120;
+                    sim.done = run.start.z - s.z > run.course + speed * 1.5 || sim.t > TRACK_SECONDS * 120;
                 }
             });
         }
 
         function updateRivals() {
-            if (!run || !CONFIG.ghosts) return;
+            const ghost = ghosts[0];
+            if (!run || !ghost?.sim) return;
             const until = performance.now() + 4;
-            for (const ghost of ghosts) {
-                if (!ghost.sim || ghost.sim.done) continue;
-                while (ghost.sim.t / 120 < run.t + 0.5 && !ghost.sim.done) flyRival(ghost, 0.5);
-            }
-            const next = () => ghosts.filter((g) => g.sim && !g.sim.done).sort((a, b) => a.sim.t - b.sim.t)[0];
-            for (let g = next(); g && performance.now() < until; g = next()) flyRival(g, 0.1);
+            const { sim } = ghost;
+            while (!sim.done && (sim.t / 120 < run.t + 0.5 || performance.now() < until)) flyRival(ghost, 0.1);
         }
 
         // --- Ghosts on screen ---
@@ -6952,7 +7009,7 @@
 
         let gapsShown = 0;
         function updateGhosts() {
-            const show = !!run && CONFIG.ghosts && !lab;
+            const show = !!run && !lab;
             const lines = [];
             for (const g of ghosts) {
                 if (!g.mesh) {
@@ -6966,6 +7023,7 @@
                 const i = Math.min(Math.floor(at), g.track.length - 2);
                 const over = at > g.track.length - 1;      // finished, or crashed
                 const pose = between(g.track[Math.max(0, i)], g.track[Math.max(0, i) + 1] || g.track[0], THREE.MathUtils.clamp(at - i, 0, 1));
+                pose.z += g.shift;
                 const away = Math.hypot(pose.x - flight.x, pose.y - flight.y, pose.z - flight.z);
                 g.mesh.visible = show && !over;
                 g.mesh.position.set(pose.x, pose.y, pose.z);
@@ -6978,7 +7036,7 @@
                 if (seen) g.tag.style.transform = `translate(${(p.x + 1) / 2 * viewSize.width}px, ${(1 - p.y) / 2 * viewSize.height}px) translateX(-50%)`;
                 if (show && !run.finished) lines.push([g, over && g.crashed ? null : (pose.z - flight.z) / flight.v]);
             }
-            if (!show || run.finished || countdown > 0 || performance.now() - gapsShown < 250) return;
+            if (!show || run.finished || performance.now() - gapsShown < 250) return;
             gapsShown = performance.now();
             // Seconds this player is ahead (+) or behind (-).
             document.getElementById('race-gaps').replaceChildren(...lines.map(([g, gap]) => {
@@ -7012,7 +7070,7 @@
                 map.colorSpace = THREE.SRGBColorSpace;
                 chequers = new THREE.MeshStandardMaterial({ map, side: THREE.DoubleSide, roughness: 0.9 });
             }
-            const z = -run.course;
+            const z = run.start.z - run.course;
             const { center } = canyonColumn(z);
             gate = new THREE.Group();
             const strip = (y, size, flat) => {
@@ -7038,10 +7096,13 @@
             el('end-title').style.color = finished ? '#8be58f' : '';
             el('end-hint').hidden = finished;
             el('end-time').hidden = !finished;
-            el('end-time').textContent = finished ? `Time: ${run.t.toFixed(2)} s` : '';
+            el('end-time').textContent = finished ? `Time: ${run.t.toFixed(2)} s, ${againstGhost()}` : '';
+            raceAgain = !!(run || leadIn);
+            el('restart-btn').textContent = raceAgain ? 'Race again' : 'Restart';
+            bigNote('');
             el('end-saved').textContent = '';
             el('final-score').textContent = Math.floor(score);
-            el('end-scores-btn').hidden = !(run?.daily && onSite);
+            el('end-scores-btn').hidden = !(isDaily() && onSite);
             el('game-over').style.display = 'flex';
         }
 
@@ -7051,10 +7112,9 @@
             finishRun();
         }
 
-        // Save a flight that counts: by hand from the start, in the canyon of the day,
-        // and under one set of rules throughout.
+        // Save a race in the canyon of the day, if the rules stayed the same throughout.
         function finishRun() {
-            if (!run || !run.daily || !run.byHand || !onSite) return;
+            if (!run || !run.daily || !onSite) return;
             if (run.t < 3 || run.t > TRACK_SECONDS || run.rules !== courseRules()) return;
             unsaved = { key: run.key, day: run.day, canyon: run.canyon, plane: run.plane, rules: run.rules,
                 time: +run.t.toFixed(4), track: encodeTrack(run.samples) };
@@ -7095,8 +7155,8 @@
                 const res = await askFlights('', { ...flown, player: playerId(), name: playerName() });
                 remember('canyon-my-flights', JSON.stringify([res.id, ...myFlights()].slice(0, 200)));
                 say(`You are ${ordinal(res.raceRank)} in the race, ${ordinal(res.scoreRank)} on score.`);
-                if (run?.key === key) {
-                    await loadBoard(run, true);
+                if (boardNow().key === key) {
+                    await loadBoard(boardNow(), true);
                     if (!document.getElementById('scores').hidden) listScores();
                 }
             } catch (e) {
@@ -7121,21 +7181,14 @@
         }
 
         const tracks = new Map();
-        async function addPlayerGhosts(data) {
-            const mine = run;
-            if (!mine || data.key !== mine.key || !CONFIG.ghosts) return;
+        // Whom the player chose to race, or null if there is no such flight.
+        async function findPlayerGhost(choice) {
+            const data = await loadBoard(boardNow(), true);
             const own = myFlights();
-            const best = data.race.find((f) => own.includes(f.id));
-            const other = chosenGhost?.key === mine.key ? chosenGhost : data.race.find((f) => !own.includes(f.id));
-            const wanted = [];
-            if (other) wanted.push({ id: other.id, label: own.includes(other.id) ? 'You' : other.name, mark: '#7ee08a', crashed: !other.finished });
-            if (best && best.id !== other?.id) wanted.push({ id: best.id, label: 'Your best', mark: '#ffffff', crashed: !best.finished });
-            for (const g of wanted) {
-                try {
-                    if (!tracks.has(g.id)) tracks.set(g.id, decodeTrack((await askFlights(`?track=${g.id}`)).track));
-                    if (run === mine) ghosts.push({ ...g, track: tracks.get(g.id) });
-                } catch { /* gone meanwhile */ }
-            }
+            const f = choice === 'picked' ? chosenGhost : choice === 'own' ? data.race.find((r) => own.includes(r.id)) : data.race[0];
+            if (!f) return null;
+            if (!tracks.has(f.id)) tracks.set(f.id, decodeTrack((await askFlights(`?track=${f.id}`)).track));
+            return { label: own.includes(f.id) ? 'My best' : f.name, mark: '#7ee08a', crashed: !f.finished, time: f.finished && f.time, track: tracks.get(f.id) };
         }
 
         let board = 'race';
@@ -7147,13 +7200,12 @@
             const name = (id) => el(id).selectedOptions[0]?.textContent || '';
             el('scores-title').textContent = `Today's ${name('canyon-type').toLowerCase()}`;
             el('scores-about').textContent = `${name('plane')}${CONFIG.hardTurns ? ', hard turns cost more speed' : ''}. `
-                + 'Fly the canyon of the day by hand from the start to get on the list.';
+                + 'Every race in the canyon of the day goes on the list.';
             el('player-name').value = playerName();
             el('scores-status').textContent = message;
             el('scores').hidden = false;
             el('scores-list').replaceChildren();
-            if (!run) return;
-            await loadBoard(run, true);
+            await loadBoard(boardNow(), true);
             listScores();
         }
 
@@ -7175,13 +7227,15 @@
                 cell(`${i + 1}.`);
                 cell(f.name);
                 cell(board === 'score' ? f.score
-                    : f.finished ? `${f.time.toFixed(2)} s` : `crashed at ${Math.floor(f.distance / run.course * 100)}%`);
+                    : f.finished ? `${f.time.toFixed(2)} s` : `crashed at ${Math.floor(f.distance / courseLength() * 100)}%`);
                 const last = tr.appendChild(document.createElement('td'));
                 const pick = last.appendChild(document.createElement('button'));
                 pick.type = 'button';
                 pick.textContent = 'Race';
                 pick.addEventListener('click', () => {
-                    chosenGhost = { ...f, key: run.key };
+                    chosenGhost = { ...f, key: boardNow().key };
+                    CONFIG.ghost = 'picked';
+                    showRaceMenu();
                     closeScores();
                     startRace();
                 });
@@ -7193,7 +7247,7 @@
                     gone.addEventListener('click', async () => {
                         try {
                             await askFlights('', { remove: f.id });
-                            await loadBoard(run, true);
+                            await loadBoard(boardNow(), true);
                             listScores();
                         } catch (e) { el('scores-status').textContent = `Not removed: ${e.message}`; }
                     });
@@ -7206,7 +7260,8 @@
             }
         }
 
-        // Take the stick and start again from the top of the canyon.
+        // The autopilot takes the plane to a starting line a few seconds ahead. Only the
+        // canyon of the day starts over, and a wreck.
         async function startRace() {
             paused = false;
             const phone = !document.getElementById('tilt-btn').hidden;
@@ -7215,7 +7270,12 @@
                 if (!tilt.on) return;       // the button says why
             }
             setAutopilotMode('off');
-            restartGame();
+            if (gameOver || isDaily()) restartGame(true);
+            else endRun();
+            leadIn = { z: flight.z - 50 * planeSpeed() * COUNTDOWN };
+            replanAutopilotPath(!isDaily());
+            const choice = ghostChoice();
+            playerGhost = choice in RIVALS || choice === 'none' ? null : findPlayerGhost(choice).catch(() => null);
         }
 
         function setupRace() {
@@ -7241,19 +7301,20 @@
                 if (unsaved) saveFlight();
                 else el('scores-status').textContent = 'Your next flight goes on the list under this name.';
             });
-            el('show-ghosts').addEventListener('change', (e) => {
-                CONFIG.ghosts = e.target.checked;
-                remember('canyon-ghosts', CONFIG.ghosts ? 'on' : 'off');
-                el('race-gaps').replaceChildren();
+            el('ghost-pilot').addEventListener('change', (e) => {
+                CONFIG.ghost = e.target.value;
+                // A player picked from today's list means nothing tomorrow.
+                if (CONFIG.ghost !== 'picked') remember('canyon-ghost', CONFIG.ghost);
                 e.target.blur();
             });
             el('hard-turns').addEventListener('change', (e) => {
                 CONFIG.hardTurns = e.target.checked;
                 remember('canyon-hard-turns', CONFIG.hardTurns ? 'on' : 'off');
                 e.target.blur();
-                restartGame();      // the rivals fly by the same rules
+                endRun();       // one set of rules per race
+                showRaceMenu();
             });
-            startRun();
+            showRaceMenu();
         }
 
         // ---------------------------------------------------------------------
@@ -7656,7 +7717,7 @@
             lastTime = currentTime;
 
             updateRivals();
-            if (!gameOver && !paused && !countingDown(delta)) {
+            if (!gameOver && !paused) {
                 updateAircraft(delta);
                 recordRun(delta);
                 propellers.forEach((p) => { p.rotation.z -= delta * 23; });
@@ -7670,7 +7731,8 @@
                 updateScore(delta);
                 updateCounter();
                 if (crashPoint >= 0) triggerDeath();
-                else if (run?.finished && run.daily && run.byHand) crossLine();
+                else if (run?.finished && run.daily) crossLine();
+                else if (leadIn) countDown();
                 updateCollisionShape();
             }
 

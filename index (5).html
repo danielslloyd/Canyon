@@ -580,10 +580,11 @@
                 <option value="insane">Insane - wingtips on the rock</option>
             </select>
 
-            <div class="checkbox-container">
-                <input type="checkbox" id="hard-turns">
-                <label for="hard-turns">Hard turns cost more speed</label>
-            </div>
+            <label for="turn-loss">Speed lost in turns: <span id="turn-loss-value" class="value-display"></span>x real</label>
+            <input type="range" id="turn-loss" min="0" max="3" step="0.1">
+            <label for="climb-loss">Speed lost in climbs: <span id="climb-loss-value" class="value-display"></span>x real</label>
+            <input type="range" id="climb-loss" min="0" max="2" step="0.1">
+            <button id="real-physics" type="button">Realistic physics</button>
 
             <div class="checkbox-container">
                 <input type="checkbox" id="show-counter" checked>
@@ -2168,7 +2169,8 @@
             visualDebugging: false,
             showHud: false,         // flight info, top left
             ghost: 'ace',           // whom to race: see ghostChoices
-            hardTurns: false,       // hard turns cost a lot of speed
+            turnLoss: 0.4,          // speed lost in turns and in climbs, where 1 is
+            climbLoss: 0.1,         // what real physics would take: see FLIGHT
             seed: 'random'          // which canyon each flight gets, see rollCanyon
         };
 
@@ -2874,9 +2876,14 @@
             MAX_BANK:     1.3,
             MAX_CLIMB:    0.6,    // rad, steepest flight path
             THRUST:       0.7,    // 1/s, how fast speed returns to the setting
-            CLIMB_DRAG:   0.07,   // speed fraction/s lost per unit of sin(climb)
-            TURN_DRAG:    0.008,  // speed fraction/s lost per (g^2 - 1)
-            HARD_TURN_DRAG: 0.045,        // the same with "Hard turns cost more speed" on
+            // What real physics would take, scaled by CONFIG.climbLoss and turnLoss.
+            // Climbing trades speed for height: gravity slows the plane by g sin(climb),
+            // and G above is this world's g over speed. Diving gives the speed back.
+            CLIMB_DRAG:   0.8,    // speed fraction/s lost per unit of sin(climb)
+            // Lift costs drag that grows with its square. A fighter's wing that gives out
+            // at MAX_G (lift coefficient about 1.4, induced drag 0.07 to 0.1 of its square)
+            // pays 0.02 to 0.03 of the weight for the first g; times G that is 0.02.
+            TURN_DRAG:    0.02,   // speed fraction/s lost per (g^2 - 1)
             FLOOR:        9,      // lowest / highest altitude; the flight path is
             CEILING:      135     // eased level near these
         };
@@ -2925,8 +2932,8 @@
             else if (s.gamma < lo) s.gamma += (lo - s.gamma) * ease;
 
             s.v += (cmd.thrust * (cmd.speed - s.v)
-                - s.v * F.CLIMB_DRAG * Math.sin(s.gamma)
-                - s.v * (CONFIG.hardTurns ? F.HARD_TURN_DRAG : F.TURN_DRAG) * Math.max(0, s.g * s.g - 1)) * dt;
+                - s.v * F.CLIMB_DRAG * CONFIG.climbLoss * Math.sin(s.gamma)
+                - s.v * F.TURN_DRAG * CONFIG.turnLoss * Math.max(0, s.g * s.g - 1)) * dt;
             s.v = Math.max(5, s.v);
 
             const ground = s.v * Math.cos(s.gamma);
@@ -5933,6 +5940,8 @@
             try { localStorage.setItem(name, value); } catch { /* storage blocked */ }
         }
 
+        const LOSSES = { 'turn-loss': 'turnLoss', 'climb-loss': 'climbLoss' };
+
         function showWorldSettings() {
             document.getElementById('plane-size').value = CONFIG.planeSize;
             document.getElementById('plane-size-value').textContent = CONFIG.planeSize.toFixed(1);
@@ -5940,7 +5949,11 @@
             document.getElementById('canyon-seed').value = CONFIG.seed;
             document.getElementById('weather').value = CONFIG.weather;
             showRaceMenu();
-            document.getElementById('hard-turns').checked = CONFIG.hardTurns;
+            for (const [id, key] of Object.entries(LOSSES)) {
+                document.getElementById(id).value = CONFIG[key];
+                document.getElementById(`${id}-value`).textContent = CONFIG[key].toFixed(1);
+            }
+            document.getElementById('real-physics').disabled = CONFIG.turnLoss === 1 && CONFIG.climbLoss === 1;
             // The canyon of the day is the same for everybody, these included.
             const fixed = CONFIG.seed === 'daily';
             document.getElementById('plane-size').disabled = document.getElementById('show-objects').disabled = fixed;
@@ -5952,7 +5965,10 @@
             try {
                 CONFIG.seed = localStorage.getItem('canyon-seed') === 'daily' ? 'daily' : CONFIG.seed;
                 CONFIG.ghost = localStorage.getItem('canyon-ghost') || CONFIG.ghost;
-                CONFIG.hardTurns = localStorage.getItem('canyon-hard-turns') === 'on';
+                for (const [id, key] of Object.entries(LOSSES)) {
+                    const saved = parseFloat(localStorage.getItem(`canyon-${id}`));
+                    if (saved >= 0 && saved <= 3) CONFIG[key] = saved;
+                }
                 const size = Number(localStorage.getItem('canyon-plane-size'));
                 if (size >= 0.5 && size <= 2.5) CONFIG.planeSize = size;
                 const objects = localStorage.getItem('canyon-objects');
@@ -7000,7 +7016,7 @@
         }
         function courseRules() {
             const { speed, roll } = planeStats();
-            return `${COURSE_REVISION}-${courseLength()}-${+speed.toFixed(1)}-${roll}${CONFIG.hardTurns ? '-hard' : ''}`;
+            return `${COURSE_REVISION}-${courseLength()}-${+speed.toFixed(1)}-${roll}-t${CONFIG.turnLoss}-c${CONFIG.climbLoss}`;
         }
         const boardKey = (r) => `day=${r.day}&canyon=${r.canyon}&plane=${r.plane}&rules=${r.rules}`;
         const isDaily = () => CONFIG.seed === 'daily';
@@ -7435,7 +7451,7 @@
             paused = true;
             const name = (id) => el(id).selectedOptions[0]?.textContent || '';
             el('scores-title').textContent = `Today's ${name('canyon-type').toLowerCase()}`;
-            el('scores-about').textContent = `${name('plane')}${CONFIG.hardTurns ? ', hard turns cost more speed' : ''}. `
+            el('scores-about').textContent = `${name('plane')}, speed loss ${CONFIG.turnLoss.toFixed(1)}x in turns and ${CONFIG.climbLoss.toFixed(1)}x in climbs. `
                 + 'Every race in the canyon of the day goes on the list.';
             el('player-name').value = playerName();
             el('scores-status').textContent = message;
@@ -7543,13 +7559,17 @@
                 if (CONFIG.ghost !== 'picked') remember('canyon-ghost', CONFIG.ghost);
                 e.target.blur();
             });
-            el('hard-turns').addEventListener('change', (e) => {
-                CONFIG.hardTurns = e.target.checked;
-                remember('canyon-hard-turns', CONFIG.hardTurns ? 'on' : 'off');
-                e.target.blur();
-                endRun();       // one set of rules per race
-                showRaceMenu();
-            });
+            const setLoss = (id, value) => {
+                CONFIG[LOSSES[id]] = value;
+                remember(`canyon-${id}`, value);
+                if (run || leadIn) endRun();    // one set of rules per race
+                showWorldSettings();
+            };
+            for (const id in LOSSES) {
+                el(id).addEventListener('input', (e) => setLoss(id, Number(e.target.value)));
+                el(id).addEventListener('change', (e) => e.target.blur());
+            }
+            press('real-physics', () => { for (const id in LOSSES) setLoss(id, 1); });
             showRaceMenu();
         }
 

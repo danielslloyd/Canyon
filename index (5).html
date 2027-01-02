@@ -4766,7 +4766,7 @@
 
         // Wing markings are pictures, laid on the wing by kit.mark. Layers, drawn
         // bottom to top: [colour, shape]. Points are in radii of the marking, which
-        // flies towards -y; a plain number is a disc of that radius.
+        // flies towards -y; a plain number is a disc of that radius. No colour: a hole.
         const star = (r) => ring(10).map(([x, y], i) => i % 2 ? [x * r * 0.382, y * r * 0.382] : [x * r, y * r]);
         const bar = (w, h, y = 0) => [[-w, y - h], [w, y - h], [w, y + h], [-w, y + h]];
         // The US star fills its disc; each bar is a star's radius long and half as
@@ -4778,6 +4778,7 @@
             usa: US,
             usaJet: [...US.slice(0, 2), [0xb02a30, usBars(1.778, 0.074)], ...US.slice(2)],
             usaGrey: [[0x59616a, usBars(1.889, 0.333)], [0x99a1a8, usBars(1.778, 0.222)], [0x59616a, 1], [0x99a1a8, star(0.889)]],
+            usaBlack: [[0x191b1a, usBars(1.889, 0.333)], [null, usBars(1.778, 0.222)], [0x191b1a, 1], [null, star(0.889)]],
             redStar: [[0xe8e8e4, star(1.15)], [0xc0222a, star(0.95)]],
             sweden: [[0xe5b92e, 1], [0x2a5a9c, 0.8]]
         };
@@ -4807,11 +4808,11 @@
                 texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
                 return texture;
             };
-            const css = (c) => `#${c.toString(16).padStart(6, '0')}`;
+            const css = (c) => `#${(c ?? MARKS[kind][0][0]).toString(16).padStart(6, '0')}`;
             const map = draw(css(MARKS[kind][0][0]), css);
             map.colorSpace = THREE.SRGBColorSpace;
             return markPaints[kind] = new THREE.MeshStandardMaterial({
-                map, alphaMap: draw('#000', () => '#fff'), transparent: true, depthWrite: false,
+                map, alphaMap: draw('#000', (c) => c === null ? '#000' : '#fff'), transparent: true, depthWrite: false,
                 polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
                 flatShading: true, metalness: 0.25, roughness: 0.55, envMapIntensity: 0.55 });
         }
@@ -5211,6 +5212,32 @@
                 k.fin([grey, black, black], [[0.35, 1.5, 13.3, 16.9], [1.5, 1.6, 14.8, 17.2], [2.8, 1.72, 16.2, 17.8], [2.95, 1.74, 16.6, 17.8]], { pair: true, t: 0.045 });
             } },
 
+            a10: { era: 'Cold War', name: 'A-10 Thunderbolt II', size: [16.26, 17.53], speed: 3.8, roll: 190, build(k) {
+                const [green, dark, grey, black] = [0x55654a, 0x3b4a3c, 0x565b58, 0x1d1f20];      // "European One"
+                k.body([grey, green, dark, green, grey, dark, green], [[0.15, -0.16, 0.2, 0.2], [1, -0.14, 0.48, 0.52], [2.5, -0.03, 0.64, 0.75], [4.7, 0.1, 0.66, 0.94],
+                    [7, 0.1, 0.66, 0.86], [10, 0.16, 0.62, 0.66], [13.5, 0.14, 0.38, 0.46], [16.26, 0.12, 0.14, 0.14]], { n: 10, sq: 2.6 });
+                k.body(black, [[-0.1, -0.34, 0.11, 0.11], [0.9, -0.34, 0.13, 0.13]]);                 // the gun
+                k.canopy([[1.45, 0.4, 0.2, 0.08], [2.4, 0.72, 0.38, 0.42], [3.2, 0.82, 0.42, 0.58], [4.9, 0.9, 0.26, 0.16]]);
+                const w = [[0.4, -0.3, 7, 10], [2.6, -0.3, 7, 10], [5.4, -0.04, 7.25, 9.85], [8.3, 0.24, 7.55, 9.6], [8.7, 0.08, 7.85, 9.55]];
+                k.wing([dark, green, grey, dark], w, { t: 0.13 });
+                k.mark('usaBlack', w, 6.6, 0.55, { where: 'left', t: 0.13 });
+                // Wheel pods, with the tyres showing.
+                k.body([green, dark], [[5.9, -0.6, 0.06, 0.06], [6.5, -0.6, 0.27, 0.32], [8, -0.56, 0.31, 0.38], [9.9, -0.4, 0.1, 0.12]], { x: 2.6, pair: true });
+                k.wheel(2.6, -0.84, 7.2, 0.4, 0.11);
+                // Stores under the wings, and their pylons.
+                for (const [x, y, c] of [[1.5, -0.3, green], [3.6, -0.2, 0xb9bcb6], [4.8, -0.1, green]]) {
+                    k.fin(grey, [[y - 0.5, x, 7.5, 9], [y, x, 7.4, 9.2]], { pair: true });
+                    k.body(c, [[7, y - 0.62, 0.04, 0.04], [7.5, y - 0.62, 0.17, 0.17], [8.8, y - 0.62, 0.17, 0.17], [9.5, y - 0.62, 0.08, 0.08]], { x, pair: true, n: 6 });
+                }
+                // Engines on short pylons high on the rear fuselage.
+                k.wing(dark, [[0.3, 0.55, 10.3, 12.9], [1.3, 0.75, 10.3, 12.6]], { t: 0.12 });
+                k.body([green, grey, green], [[9.7, 0.82, 0.66, 0.66], [10.2, 0.83, 0.76, 0.76], [12, 0.87, 0.74, 0.74], [13, 0.9, 0.56, 0.56]], { x: 1.5, pair: true, n: 12 });
+                k.body(black, [[9.67, 0.82, 0.56, 0.56], [9.72, 0.82, 0.56, 0.56]], { x: 1.5, pair: true, n: 12 });
+                k.body(0x8d9296, [[9.5, 0.82, 0.03, 0.03], [9.7, 0.82, 0.17, 0.17]], { x: 1.5, pair: true });
+                k.jet(1.5, 0.91, 13.35, 0.42, { l: 0.5 });
+                k.wing([dark, green], [[0.1, 0.05, 14.1, 16], [1.4, 0.05, 14.15, 16], [2.9, 0.05, 14.2, 15.95]], { t: 0.1 });
+                k.fin([green, dark, grey], [[-0.6, 2.87, 14.2, 15.7], [-0.1, 2.87, 14.1, 16], [1.9, 2.87, 14.45, 15.75], [2.2, 2.87, 14.65, 15.65]], { pair: true, t: 0.09 });
+            } },
             f15: { era: 'Modern', name: 'F-15 Eagle', size: [19.43, 13.05], speed: 6.5, roll: 310, build(k) {
                 const [grey, dark, pale] = [0x8796a3, 0x66747f, 0xa3b0ba];
                 k.body([dark, grey, grey, grey, grey, grey], [[0, -0.1, 0.05, 0.05], [1.7, 0, 0.44, 0.44], [4, 0.12, 0.62, 0.7], [7, 0.2, 0.66, 0.78], [11, 0.12, 0.9, 0.5], [15, 0.05, 0.8, 0.34], [17.6, 0, 0.5, 0.1]], { b: pale });

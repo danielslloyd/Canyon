@@ -137,7 +137,12 @@
 
         /* The keyboard hints mean nothing on a phone. */
         @media (pointer: coarse) {
-            #instructions {
+            /* On a phone it would lie over the settings. */
+        #controls-panel:not([hidden]) ~ #instructions {
+            display: none;
+        }
+
+        #instructions {
                 display: none;
             }
 
@@ -327,6 +332,9 @@
             <label for="plane">Plane (or press F):</label>
             <select id="plane"></select>
 
+            <label for="plane-size">Plane size: <span id="plane-size-value" class="value-display">1.0</span>x</label>
+            <input type="range" id="plane-size" min="0.5" max="2.5" step="0.1" value="1">
+
             <div id="plane-tuning" hidden>
                 <label for="plane-speed">Speed: <span id="plane-speed-value" class="value-display"></span>x</label>
                 <input type="range" id="plane-speed" min="0.5" max="10" step="0.1">
@@ -338,6 +346,11 @@
 
             <label for="canyon-type">Canyon (or press C):</label>
             <select id="canyon-type"></select>
+
+            <div class="checkbox-container">
+                <input type="checkbox" id="show-objects" checked>
+                <label for="show-objects">Trees and Boulders</label>
+            </div>
 
             <label>Time of Day:</label>
             <select id="time-of-day">
@@ -1892,6 +1905,8 @@
             lodLevel: 12,
             canyon: 'desert',       // key into TERRAINS
             plane: 'f22',           // 'f22' or a key into FIGHTERS
+            planeSize: 1,           // size of every plane against the world
+            objects: true,          // trees and boulders
             timeOfDay: 'morning',
             autopilotMode: 'beta',  // 'off', 'alpha', or 'beta'
             aggression: 'balanced', // key into AGGRESSION: how close to the walls it flies
@@ -2400,7 +2415,7 @@
         }
         function giantsBetween(near, far) {
             const found = [];
-            if (!terrain().mist) return found;
+            if (!terrain().mist || !CONFIG.objects) return found;
             for (let k = Math.floor(-near / GIANT_STEP); k <= Math.floor(-far / GIANT_STEP); k++) found.push(...giantsAt(k));
             return found;
         }
@@ -2545,7 +2560,7 @@
         // tree rooted further down the slope reaches up to this height.
         function getFreeOffset(z, y, side) {
             return Math.min(getWallOffset(z, y, side),
-                getWallOffset(z, Math.max(WATER_LEVEL, y - terrain().canopy), side));
+                getWallOffset(z, Math.max(WATER_LEVEL, y - (CONFIG.objects ? terrain().canopy : 0)), side));
         }
 
         // World-space distance from a point to the nearer wall or tree on it
@@ -2755,7 +2770,7 @@
                 const a = getAggression();
                 const z = -k * PATH_DS;
                 const want = 2 * (PLANE_DIMS.wingspan + a.clear) + 8;
-                y = Math.max(a.cruise, terrain().low);
+                y = Math.max(a.cruise, CONFIG.objects ? terrain().low : 0);
                 while (y < 112 && getFreeOffset(z, y - 4, -1) + getFreeOffset(z, y - 4, 1) < want) y += 4;
                 pathNeedY.set(k, y);
             }
@@ -3003,7 +3018,7 @@
         }
 
         // The collision shape is the jet itself: points spread over every face of the
-        // model at true size, no more than HULL_STEP apart. Filled by createHull.
+        // model as drawn, no more than HULL_STEP apart at plane size 1. Filled by createHull.
         const HULL_STEP = 0.5;
         const HULL = [];
         let hullRadius = 0;
@@ -3024,7 +3039,7 @@
                 for (let i = 0; i < count; i += 3) {
                     corner(a, i); corner(b, i + 1); corner(c, i + 2);
                     const longest = Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a));
-                    const n = Math.max(1, Math.ceil(longest / HULL_STEP));
+                    const n = Math.max(1, Math.ceil(longest / (HULL_STEP * CONFIG.planeSize)));
                     for (let u = 0; u <= n; u++) for (let v = 0; v <= n - u; v++) {
                         p.set(0, 0, 0).addScaledVector(a, (n - u - v) / n).addScaledVector(b, u / n).addScaledVector(c, v / n);
                         const key = `${Math.round(p.x * 50)},${Math.round(p.y * 50)},${Math.round(p.z * 50)}`;
@@ -4303,8 +4318,10 @@
             });
         }
 
+        // size is the real aircraft's [length, wingspan] in metres, without nose probes
+        // where the model has none. The F-14 gives no span: its wings are half swept.
         const FIGHTERS = {
-            spitfire: { era: 'World War II', name: 'Supermarine Spitfire', speed: 2.6, roll: 200, build(k) {
+            spitfire: { era: 'World War II', name: 'Supermarine Spitfire', size: [9.47, 11.23], speed: 2.6, roll: 200, build(k) {
                 const [green, brown, sky] = [0x4b5a38, 0x6f5a3c, 0x9fb2b8];
                 k.prop(0, 0, 1.6, 4, 0x1e1e1e, { w: 0.38, l: 0.75 });
                 k.body([green, brown, green, green, brown, green, 0xb9c8c4, green], [[0.75, 0, 0.4, 0.42], [1.5, 0, 0.42, 0.52], [2.8, 0, 0.44, 0.56], [3.9, 0.02, 0.45, 0.6],
@@ -4317,7 +4334,7 @@
                 k.wing(green, roundWing(1.6, 1.15, 8.3, 0.45, 0.28, 0, 0.05), { b: sky });
                 k.fin([brown, green, green], [[0.2, 0, 7.7, 9.3], [0.8, 0, 8.05, 9.5], [1.3, 0, 8.4, 9.4], [1.5, 0, 8.7, 9.15]]);
             } },
-            bf109: { era: 'World War II', name: 'Messerschmitt Bf 109', speed: 2.6, roll: 180, build(k) {
+            bf109: { era: 'World War II', name: 'Messerschmitt Bf 109', size: [8.95, 9.92], speed: 2.6, roll: 180, build(k) {
                 const [grey, dark, pale, yellow] = [0x7d868a, 0x59636a, 0xa9b6bd, 0xe0a92a];
                 k.prop(0, 0, 1.5, 3, 0x2b3a2c, { w: 0.36, l: 0.7 });
                 k.body([yellow, grey, grey, dark, grey, grey], [[0.7, 0, 0.38, 0.4], [1.5, -0.03, 0.42, 0.52], [2.7, 0, 0.42, 0.56], [3.7, 0.03, 0.41, 0.58],
@@ -4330,7 +4347,7 @@
                 k.wing(grey, [[0.05, 0.62, 7.55, 8.55], [1.3, 0.62, 7.75, 8.5], [1.5, 0.62, 7.95, 8.4]], { b: pale });
                 k.fin([grey, yellow, yellow], [[0.2, 0, 7.5, 8.75], [0.9, 0, 7.85, 8.95], [1.35, 0, 8.15, 8.9], [1.45, 0, 8.3, 8.75]]);
             } },
-            zero: { era: 'World War II', name: 'Mitsubishi A6M Zero', speed: 2.4, roll: 240, build(k) {
+            zero: { era: 'World War II', name: 'Mitsubishi A6M Zero', size: [9.06, 12], speed: 2.4, roll: 240, build(k) {
                 const [white, black] = [0xc9cbbd, 0x24272b];
                 k.prop(0, 0, 1.5, 3, 0x8b2f24, { w: 0.26, l: 0.6 });
                 k.body([black, black, white, white, white, white], [[0.5, 0, 0.5, 0.52], [0.85, 0, 0.58, 0.6], [1.9, 0, 0.58, 0.62], [3.4, 0.02, 0.5, 0.6],
@@ -4342,7 +4359,7 @@
                 k.wing(white, [[0.05, 0.25, 7.3, 8.6], [1.7, 0.25, 7.6, 8.45], [2.1, 0.25, 7.85, 8.3]]);
                 k.fin([white, 0xb3202a, white], [[0.15, 0, 6.9, 8.7], [0.9, 0, 7.5, 8.8], [1.15, 0, 7.7, 8.75], [1.5, 0, 8, 8.55]]);
             } },
-            p38: { era: 'World War II', name: 'Lockheed P-38 Lightning', speed: 2.6, roll: 140, build(k) {
+            p38: { era: 'World War II', name: 'Lockheed P-38 Lightning', size: [11.53, 15.85], speed: 2.6, roll: 140, build(k) {
                 const [silver, dark, red] = [0xb4b9bd, 0x4a5240, 0xa83a30];
                 k.body([dark, silver, silver, silver], [[1.2, 0, 0.1, 0.1], [2, 0, 0.36, 0.36], [3.4, 0.02, 0.5, 0.55], [5.6, 0.05, 0.45, 0.5], [7.4, 0.1, 0.06, 0.08]], { top: [dark, dark, silver, silver] });
                 k.canopy([[3.1, 0.45, 0.2, 0.05], [3.8, 0.72, 0.32, 0.3], [4.8, 0.72, 0.32, 0.28], [6, 0.42, 0.14, 0.06]]);
@@ -4355,7 +4372,7 @@
                 k.wing(silver, [[0, 0.2, 10, 11.1], [2.45, 0.2, 10, 11.1], [3.2, 0.2, 10.15, 11]]);
                 k.fin([silver, silver, red, red], [[-0.75, 2.45, 10.3, 11], [-0.3, 2.45, 9.9, 11.3], [0.5, 2.45, 9.9, 11.35], [1, 2.45, 10.1, 11.2], [1.2, 2.45, 10.4, 10.9]], { pair: true });
             } },
-            p47: { era: 'World War II', name: 'Republic P-47 Thunderbolt', speed: 2.7, roll: 170, build(k) {
+            p47: { era: 'World War II', name: 'Republic P-47 Thunderbolt', size: [11.02, 12.43], speed: 2.7, roll: 170, build(k) {
                 const [olive, grey, red, white] = [0x50583e, 0x8f979a, 0xa83028, 0xd8d8d0];
                 k.prop(0, 0.05, 1.95, 4, 0x8f979a, { w: 0.22, l: 0.6 });
                 k.body([red, olive, olive, olive, olive, olive], [[0.5, 0, 0.62, 0.78], [0.95, 0, 0.72, 0.9], [2.2, 0, 0.72, 0.95], [4.2, 0, 0.64, 0.92],
@@ -4367,7 +4384,7 @@
                 k.wing(olive, [[0.1, 0.35, 8.7, 10.3], [1.9, 0.35, 9, 10.2], [2.45, 0.35, 9.35, 10]], { b: grey });
                 k.fin([olive, white, olive, olive], [[0.3, 0, 8.3, 10.6], [1, 0, 8.9, 10.9], [1.3, 0, 9.05, 10.95], [1.9, 0, 9.4, 10.85], [2.15, 0, 9.75, 10.6]]);
             } },
-            corsair: { era: 'World War II', name: 'Vought F4U Corsair', speed: 2.7, roll: 190, build(k) {
+            corsair: { era: 'World War II', name: 'Vought F4U Corsair', size: [10.26, 12.5], speed: 2.7, roll: 190, build(k) {
                 const [navy, blue, pale] = [0x2c3f63, 0x3c5480, 0x8fa3b8];
                 k.prop(0, 0, 2, 3, 0xd0a52c, { w: 0.2, l: 0.6 });
                 k.body([0x1f2c48, navy, navy, navy, navy, navy], [[0.5, 0, 0.58, 0.58], [0.9, 0, 0.68, 0.68], [2.2, 0, 0.66, 0.7], [4.2, 0.02, 0.56, 0.7],
@@ -4379,7 +4396,7 @@
                 k.wing(blue, [[0.1, 0.3, 8, 9.5], [2, 0.3, 8.3, 9.35], [2.5, 0.3, 8.6, 9.2]], { b: pale });
                 k.fin([navy, blue, navy], [[0.2, 0, 7, 9.1], [0.9, 0, 7.6, 9.3], [1.6, 0, 8, 9.25], [1.85, 0, 8.3, 9]]);
             } },
-            p51: { era: 'World War II', name: 'P-51 Mustang', speed: 2.8, roll: 180, build(k) {
+            p51: { era: 'World War II', name: 'P-51 Mustang', size: [9.83, 11.28], speed: 2.8, roll: 180, build(k) {
                 const [silver, olive, red] = [0xbfc4c8, 0x3f4636, 0xb03028];
                 k.metal = true;
                 k.prop(0, 0, 1.7, 4, red, { w: 0.38, l: 0.8 });
@@ -4393,7 +4410,7 @@
                 k.wing(silver, [[0.05, 0.35, 7.9, 9.1], [1.8, 0.35, 8.2, 9], [2, 0.35, 8.35, 8.95]]);
                 k.fin([silver, silver, red], [[0.3, 0, 7.2, 9.5], [0.75, 0, 8.1, 9.65], [1.5, 0, 8.45, 9.5], [1.75, 0, 8.6, 9.4]]);
             } },
-            me262: { era: 'World War II', name: 'Messerschmitt Me 262', speed: 3, roll: 130, build(k) {
+            me262: { era: 'World War II', name: 'Messerschmitt Me 262', size: [10.6, 12.6], speed: 3, roll: 130, build(k) {
                 const [green, dark, pale] = [0x5d6a4c, 0x414d3c, 0x9fb0b4];
                 k.body([pale, green, dark, green, dark, green], [[0, -0.1, 0.06, 0.06], [0.7, -0.06, 0.34, 0.34], [2.4, 0, 0.56, 0.58], [4.6, 0.02, 0.62, 0.66],
                     [6.6, 0.1, 0.48, 0.54], [8.6, 0.24, 0.26, 0.34], [10.5, 0.4, 0.04, 0.08]], { b: pale, n: 8 });
@@ -4408,7 +4425,7 @@
                 k.fin([green, dark, green], [[0.35, 0, 8.2, 10.4], [0.9, 0, 8.9, 10.5], [1.9, 0, 9.5, 10.6], [2.1, 0, 9.75, 10.5]]);
             } },
 
-            mig15: { era: 'Cold War', name: 'MiG-15', speed: 3.3, roll: 150, build(k) {
+            mig15: { era: 'Cold War', name: 'MiG-15', size: [10.1, 10.08], speed: 3.3, roll: 150, build(k) {
                 const [silver, red] = [0xb9bec2, 0xb52a2a];
                 k.metal = true;
                 k.body([red, silver, silver, silver, silver, silver], [[0, 0, 0.44, 0.46], [0.5, 0, 0.56, 0.58], [2, 0, 0.7, 0.74], [4.4, 0, 0.72, 0.78],
@@ -4422,7 +4439,7 @@
                 k.fin([silver, silver, red], [[0.4, 0, 5.6, 8.3], [1, 0, 6.8, 8.9], [2, 0, 7.9, 9.6], [2.6, 0, 8.6, 10]]);
                 k.wing(silver, [[0.02, 1.95, 7.75, 9.2], [1.6, 1.95, 9, 9.95], [1.75, 1.95, 9.3, 9.95]]);
             } },
-            f86: { era: 'Cold War', name: 'F-86 Sabre', speed: 3.4, roll: 200, build(k) {
+            f86: { era: 'Cold War', name: 'F-86 Sabre', size: [11.3, 11.91], speed: 3.4, roll: 200, build(k) {
                 const [silver, yellow, black] = [0xc3c8cc, 0xe3b52c, 0x1f2022];
                 k.metal = true;
                 k.body([silver, silver, silver, yellow, silver, silver, silver], [[0.1, -0.12, 0.42, 0.4], [0.8, -0.06, 0.58, 0.58], [2.4, 0, 0.72, 0.78], [4.6, 0, 0.76, 0.84], [5.2, 0, 0.76, 0.84],
@@ -4436,7 +4453,7 @@
                 k.wing(silver, [[0.3, 0.3, 8.6, 9.95], [1.95, 0.55, 9.9, 10.8], [2.1, 0.57, 10.2, 10.85]]);
                 k.fin([silver, black, yellow], [[0.4, 0, 7.4, 10.1], [1.5, 0, 9, 10.8], [1.8, 0, 9.3, 10.95], [2.55, 0, 10.05, 11.3]]);
             } },
-            f100: { era: 'Cold War', name: 'F-100 Super Sabre', speed: 3.8, roll: 170, build(k) {
+            f100: { era: 'Cold War', name: 'F-100 Super Sabre', size: [14.36, 11.81], speed: 3.8, roll: 170, build(k) {
                 const [olive, tan, green, pale] = [0x4f5a3a, 0x8a7350, 0x35452f, 0xb9b9ae];
                 k.body([olive, tan, olive, green, tan, olive, green], [[0, -0.15, 0.56, 0.24], [0.7, -0.12, 0.68, 0.4], [3, 0, 0.78, 0.72], [5.6, 0.02, 0.84, 0.86],
                     [8.5, 0.02, 0.84, 0.84], [10.8, 0.04, 0.76, 0.74], [12.6, 0.06, 0.64, 0.64], [13.6, 0.06, 0.58, 0.58]], { b: pale, front: 0x17181a });
@@ -4448,7 +4465,7 @@
                 k.wing([olive, tan], [[0.5, -0.35, 10.9, 13.1], [2.6, -0.35, 13, 14.3], [2.8, -0.35, 13.4, 14.35]], { b: pale, t: 0.05 });
                 k.fin([tan, olive, green], [[0.6, 0, 9.6, 13.3], [1.3, 0, 10.9, 13.7], [2.8, 0, 12.5, 14.4], [3.1, 0, 13, 14.5]], { t: 0.05 });
             } },
-            draken: { era: 'Cold War', name: 'Saab J35 Draken', speed: 4.7, roll: 210, build(k) {
+            draken: { era: 'Cold War', name: 'Saab J35 Draken', size: [15.35, 9.42], speed: 4.7, roll: 210, build(k) {
                 const [green, dark, pale] = [0x4b5f3e, 0x34472f, 0x93a0a4];
                 k.body([0x22262a, green, dark, green, dark, green], [[0, 0, 0.04, 0.04], [1.6, 0, 0.36, 0.36], [4, 0.04, 0.56, 0.6], [7.5, 0.05, 0.66, 0.72],
                     [11, 0.05, 0.64, 0.66], [13.4, 0.05, 0.56, 0.56], [14.2, 0.05, 0.5, 0.5]], { b: pale });
@@ -4460,7 +4477,7 @@
                 k.jet(0, 0.05, 14.7, 0.5);
                 k.fin([dark, green, dark], [[0.6, 0, 8.8, 14], [1.3, 0, 10.9, 14.3], [2.6, 0, 12.9, 14.9], [2.75, 0, 13.3, 14.9]], { t: 0.045 });
             } },
-            mig21: { era: 'Cold War', name: 'MiG-21', speed: 4.8, roll: 190, build(k) {
+            mig21: { era: 'Cold War', name: 'MiG-21', size: [14.7, 7.15], speed: 4.8, roll: 190, build(k) {
                 const [silver, green, red] = [0xb4babe, 0x3f6a4c, 0xb52a2a];
                 k.metal = true;
                 k.body(green, [[0, 0, 0.03, 0.03], [1.1, 0, 0.27, 0.27]]);
@@ -4475,7 +4492,7 @@
                 k.fin([silver, silver, green], [[0.5, 0, 8.7, 12.7], [1.1, 0, 10, 13], [2.3, 0, 11.6, 13.6], [2.7, 0, 12.1, 13.7]], { t: 0.05 });
                 k.fin(silver, [[-1.05, 0, 10.9, 12], [-0.5, 0, 9.8, 12.2]], { t: 0.04 });
             } },
-            f4: { era: 'Cold War', name: 'F-4 Phantom II', speed: 5, roll: 150, build(k) {
+            f4: { era: 'Cold War', name: 'F-4 Phantom II', size: [19.2, 11.7], speed: 5, roll: 150, build(k) {
                 const [grey, white, black, yellow] = [0x8d9499, 0xd4d7d6, 0x222428, 0xd9ab2a];
                 k.body([black, grey, grey, grey, grey, grey, 0x6b6f73], [[0, -0.28, 0.06, 0.06], [1.4, -0.14, 0.42, 0.42], [3.4, 0, 0.58, 0.66], [6, 0.08, 0.66, 0.84],
                     [9, 0.1, 0.7, 0.84], [12.5, 0.12, 0.66, 0.72], [15.4, 0.3, 0.5, 0.5], [17.9, 0.5, 0.1, 0.16]], { b: white });
@@ -4488,7 +4505,7 @@
                 k.wing([grey, grey], [[0.3, 0.45, 15, 17.4], [2.5, -0.5, 17.2, 18.4], [2.7, -0.58, 17.6, 18.5]], { b: white, t: 0.05 });
                 k.fin([grey, black, yellow], [[0.5, 0, 12.6, 17.7], [1.2, 0, 14.6, 17.9], [2.4, 0, 16.3, 18.5], [2.75, 0, 16.9, 18.7]], { t: 0.05 });
             } },
-            f14: { era: 'Cold War', name: 'F-14 Tomcat', speed: 5.1, roll: 150, build(k) {
+            f14: { era: 'Cold War', name: 'F-14 Tomcat', size: [19.13], speed: 5.1, roll: 150, build(k) {
                 const [grey, dark, pale, black] = [0x8b949b, 0x6b747b, 0xb9bfc2, 0x222428];
                 k.body([dark, grey, grey, grey, grey], [[0, -0.05, 0.05, 0.05], [1.6, 0, 0.42, 0.42], [4, 0.1, 0.62, 0.72], [7, 0.2, 0.66, 0.78], [10, 0.2, 0.7, 0.5], [14, 0.1, 0.7, 0.2]], { b: pale });
                 k.body(grey, [[9.5, 0.05, 1.5, 0.24], [14, 0.02, 1.4, 0.18], [17.4, 0, 1, 0.08]], { sq: 5, b: pale });
@@ -4503,7 +4520,7 @@
                 k.fin([grey, black, black], [[0.35, 1.5, 13.3, 16.9], [1.5, 1.6, 14.8, 17.2], [2.8, 1.72, 16.2, 17.8], [2.95, 1.74, 16.6, 17.8]], { pair: true, t: 0.045 });
             } },
 
-            f15: { era: 'Modern', name: 'F-15 Eagle', speed: 5.2, roll: 190, build(k) {
+            f15: { era: 'Modern', name: 'F-15 Eagle', size: [19.43, 13.05], speed: 5.2, roll: 190, build(k) {
                 const [grey, dark, pale] = [0x8796a3, 0x66747f, 0xa3b0ba];
                 k.body([dark, grey, grey, grey, grey, grey], [[0, -0.1, 0.05, 0.05], [1.7, 0, 0.44, 0.44], [4, 0.12, 0.62, 0.7], [7, 0.2, 0.66, 0.78], [11, 0.12, 0.9, 0.5], [15, 0.05, 0.8, 0.34], [17.6, 0, 0.5, 0.1]], { b: pale });
                 k.canopy([[2.7, 0.52, 0.28, 0.06], [3.7, 0.95, 0.42, 0.42], [5, 1.05, 0.44, 0.44], [7.2, 0.82, 0.24, 0.14]]);
@@ -4516,7 +4533,7 @@
                 k.wing([grey, dark], [[2.1, 0, 15.5, 18.6], [3.2, 0, 16.9, 19], [4.3, 0, 18.1, 19.4]], { b: pale, t: 0.045 });
                 k.fin([grey, dark, dark], [[0.15, 1.95, 13.8, 17.4], [1.8, 1.98, 15.7, 18], [3.3, 2, 17.3, 18.6], [3.45, 2, 17.5, 18.6]], { pair: true, t: 0.045 });
             } },
-            f16: { era: 'Modern', name: 'F-16 Fighting Falcon', speed: 4.7, roll: 260, build(k) {
+            f16: { era: 'Modern', name: 'F-16 Fighting Falcon', size: [15.06, 9.96], speed: 4.7, roll: 260, build(k) {
                 const [grey, dark, pale] = [0x7f8a92, 0x5d676f, 0xa9b1b6];
                 k.body([0x494f55, grey, dark, grey, grey, grey], [[0, 0.1, 0.05, 0.05], [1.5, 0.12, 0.36, 0.34], [3.6, 0.18, 0.5, 0.52], [6.5, 0.2, 0.66, 0.62], [10, 0.15, 0.7, 0.62], [12.8, 0.1, 0.62, 0.6], [13.8, 0.1, 0.54, 0.54]], { b: pale });
                 k.canopy([[2.3, 0.48, 0.24, 0.06], [3.3, 0.84, 0.38, 0.4], [4.4, 0.92, 0.4, 0.4], [6.2, 0.72, 0.24, 0.14]]);
@@ -4531,7 +4548,7 @@
                 k.fin([grey, dark, dark], [[0.6, 0, 9.9, 13.9], [1.1, 0, 11.2, 14], [3, 0, 13.1, 14.8], [3.35, 0, 13.5, 14.9]], { t: 0.05 });
                 k.fin(grey, [[-1.05, 0.72, 11.1, 12.3], [-0.3, 0.45, 10.6, 12.4]], { pair: true, t: 0.04 });
             } },
-            f18: { era: 'Modern', name: 'F/A-18 Hornet', speed: 4.5, roll: 220, build(k) {
+            f18: { era: 'Modern', name: 'F/A-18 Hornet', size: [17.07, 12.3], speed: 4.5, roll: 220, build(k) {
                 const [navy, gold, pale] = [0x22407c, 0xe6b422, 0x2c4b8a];       // Blue Angels
                 k.body([navy, navy, gold, navy, navy, navy], [[0, 0, 0.05, 0.05], [1.5, 0.04, 0.4, 0.4], [3.4, 0.12, 0.56, 0.62], [3.9, 0.14, 0.58, 0.66], [6.6, 0.22, 0.64, 0.74], [11, 0.1, 0.9, 0.5], [15, 0.05, 0.8, 0.34]], { b: pale });
                 k.canopy([[2.3, 0.5, 0.26, 0.06], [3.3, 0.9, 0.4, 0.42], [4.6, 1, 0.42, 0.42], [6.8, 0.84, 0.22, 0.14]]);
@@ -4543,7 +4560,7 @@
                 k.wing([navy, gold], [[1, 0, 14, 16.2], [2.9, -0.06, 15.6, 17], [3.4, -0.08, 16.1, 17.1]], { b: pale, t: 0.045 });
                 k.fin([navy, navy, gold], [[0.3, 0.95, 11.2, 14.1], [1.6, 1.4, 12.8, 14.7], [2.4, 1.68, 13.7, 15.1], [2.9, 1.85, 14.2, 15.3]], { pair: true, t: 0.05 });
             } },
-            mig29: { era: 'Modern', name: 'MiG-29', speed: 5, roll: 210, build(k) {
+            mig29: { era: 'Modern', name: 'MiG-29', size: [17.32, 11.36], speed: 5, roll: 210, build(k) {
                 const [grey, green, pale] = [0x8c9a94, 0x5f7566, 0xa9b5b4];
                 k.body([0xd0d2cc, grey, green, grey, green, grey], [[0, -0.15, 0.05, 0.05], [1.6, -0.02, 0.44, 0.44], [3.8, 0.12, 0.58, 0.64], [6.4, 0.24, 0.62, 0.72], [9.5, 0.2, 0.8, 0.46], [13, 0.1, 0.7, 0.3], [15.6, 0.05, 0.3, 0.1]], { b: pale });
                 k.canopy([[2.6, 0.48, 0.26, 0.06], [3.5, 0.86, 0.38, 0.4], [4.5, 0.94, 0.4, 0.4], [6.5, 0.84, 0.24, 0.14]]);
@@ -4555,7 +4572,7 @@
                 k.wing([green, grey], [[1.6, -0.02, 13.4, 16], [3.6, -0.06, 15.4, 17], [3.9, -0.07, 15.9, 17.1]], { b: pale, t: 0.045 });
                 k.fin([grey, green, grey], [[0.1, 1.6, 10, 14.9], [0.7, 1.66, 12, 15.1], [2.5, 1.85, 14.1, 16.2], [2.7, 1.87, 14.5, 16.3]], { pair: true, t: 0.045 });
             } },
-            su27: { era: 'Modern', name: 'Su-27 Flanker', speed: 5.1, roll: 200, build(k) {
+            su27: { era: 'Modern', name: 'Su-27 Flanker', size: [21.9, 14.7], speed: 5.1, roll: 200, build(k) {
                 const [blue, pale, deep] = [0x7fa3c0, 0xa6bccb, 0x54789a];
                 k.body([0xd6d8d4, blue, deep, blue, blue, deep, blue], [[0, -0.5, 0.05, 0.05], [2, -0.28, 0.52, 0.5], [4.6, 0.02, 0.7, 0.76], [7.4, 0.24, 0.74, 0.86], [11.5, 0.2, 0.95, 0.52], [16, 0.08, 0.7, 0.34], [18.4, 0, 0.34, 0.3], [21.9, 0, 0.14, 0.14]], { b: pale });
                 k.canopy([[3.4, 0.38, 0.3, 0.06], [4.5, 0.86, 0.46, 0.46], [5.7, 1, 0.48, 0.46], [8.2, 0.94, 0.28, 0.16]]);
@@ -4568,7 +4585,7 @@
                 k.wing([deep, blue], [[2, -0.15, 16.8, 20], [4.6, -0.15, 19, 20.9], [4.95, -0.15, 19.6, 21]], { b: pale, t: 0.045 });
                 k.fin([blue, deep, blue], [[0, 2.2, 14.6, 18.6], [1.2, 2.2, 15.9, 18.9], [3.4, 2.2, 18, 20], [3.6, 2.2, 18.3, 20]], { pair: true, t: 0.045 });
             } },
-            f35: { era: 'Modern', name: 'F-35 Lightning II', speed: 4.5, roll: 190, build(k) {
+            f35: { era: 'Modern', name: 'F-35 Lightning II', size: [15.7, 10.7], speed: 4.5, roll: 190, build(k) {
                 const [grey, dark, edge] = [0x6c7379, 0x555c62, 0x848b90];
                 k.body([edge, grey, grey, grey, dark, grey], [[0, -0.05, 0.06, 0.04], [1.5, 0, 0.5, 0.36], [3.6, 0.1, 0.82, 0.68], [6, 0.16, 0.95, 0.86], [9.5, 0.12, 1.05, 0.84], [12.3, 0.08, 0.86, 0.7], [13.6, 0.05, 0.66, 0.6]], { n: 6, b: dark });
                 k.canopy([[2.2, 0.42, 0.28, 0.06], [3.2, 0.82, 0.44, 0.38], [4.2, 0.95, 0.46, 0.38], [6, 0.94, 0.3, 0.16]]);
@@ -4583,9 +4600,8 @@
         };
 
         // Turn one entry of FIGHTERS into a model of the right size, nose along -Z.
-        // Sizes follow the real aircraft, halfway evened out: the F-22 is the yard-
-        // stick, and a fighter half as big is drawn about 0.7 times as big.
-        function buildFighter(def, raptorLength) {
+        // All planes are drawn to one scale: `metre` is what a real metre measures here.
+        function buildFighter(def, metre) {
             const kit = createFighterKit();
             def.build(kit);
             const model = new THREE.Group();
@@ -4607,9 +4623,10 @@
             add(kit.disc, FIGHTER_DISC, false);     // stands for the blades in the collision shape
 
             const box = new THREE.Box3().setFromObject(model);
-            const size = box.getSize(new THREE.Vector3());
-            const real = Math.max(size.x, size.z);
-            const scale = raptorLength / 18.9 * Math.sqrt(18.9 / real);
+            const built = box.getSize(new THREE.Vector3());
+            const [length, span] = def.size;
+            const long = metre * length / built.z;
+            const wide = span ? metre * span / built.x : long;
 
             const propellers = kit.props.map(({ hub, r, blades }) => {
                 const spinner = new THREE.Group();
@@ -4626,8 +4643,8 @@
                 model.add(spinner);
                 return spinner;
             });
-            model.scale.setScalar(scale);
-            model.position.z = -scale * (box.min.z + box.max.z) / 2;
+            model.scale.set(wide, wide, long);
+            model.position.z = -long * (box.min.z + box.max.z) / 2;
             return { model, propellers };
         }
 
@@ -4687,13 +4704,17 @@
             model.scale.set(4, 4, 4);
             model.rotation.y = -Math.PI / 2;
             raptor = model;
-            raptorLength = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).z;
+            const raptorSize = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
+            METRE = raptorSize.z / RAPTOR.size[0];
+            model.scale.z *= METRE * RAPTOR.size[1] / raptorSize.x;     // its own z runs along the wings
+            raptorScale = model.scale.clone();
 
             aircraftGroup.position.set(0, 25, 0);
             aircraft = aircraftGroup;
             scene.add(aircraftGroup);
 
             fillPlaneMenu();
+            recallWorldSettings();
             let saved = null;
             try { saved = localStorage.getItem('canyon-plane'); } catch { /* storage blocked */ }
             setPlane(FIGHTERS[saved] ? saved : 'f22');
@@ -4704,7 +4725,7 @@
         // Since a turn is as quick at any speed, the slow ones also turn tighter.
         // The defaults are in FIGHTERS; `tuning` holds the owner's changes, which
         // lloyd.studio keeps and hands to every player (/api/canyon-planes).
-        const RAPTOR = { speed: 5, roll: 220 };
+        const RAPTOR = { speed: 5, roll: 220, size: [18.92, 13.56] };
         let tuning = {};
         let replaySpeed = null;     // crawl used by the replay
         function planeStats(key = CONFIG.plane) {
@@ -4779,7 +4800,8 @@
         }
 
         let raptor = null;          // the F-22 model
-        let raptorLength = 0;
+        let raptorScale = null;     // and its scale at plane size 1
+        let METRE = 0;              // a real metre of aircraft, in world units, at plane size 1
         let propellers = [];        // spinning parts of the current plane
         const planeKeys = () => [...document.getElementById('plane').options].map((o) => o.value);
 
@@ -4813,7 +4835,9 @@
             }));
             debugCollisionBox = null;
 
-            const built = key === 'f22' ? { model: raptor, propellers: [] } : buildFighter(FIGHTERS[key], raptorLength);
+            if (key === 'f22') raptor.scale.copy(raptorScale).multiplyScalar(CONFIG.planeSize);
+            const built = key === 'f22' ? { model: raptor, propellers: [] }
+                : buildFighter(FIGHTERS[key], METRE * CONFIG.planeSize);
             propellers = built.propellers;
 
             // Measure in the plane's own frame, whatever it is doing right now.
@@ -4859,6 +4883,51 @@
             try { localStorage.setItem('canyon-plane', key); } catch { /* storage blocked */ }
             replanAutopilotPath(true);
             if (gameOver || findContact(flight) >= 0) restartGame();
+        }
+
+        // How big the planes are against the world, and whether trees and boulders are
+        // there at all: this visitor's own settings, remembered for the next visit.
+        function choosePlaneSize(size) {
+            CONFIG.planeSize = size;
+            showWorldSettings();
+            remember('canyon-plane-size', size);
+            setPlane(CONFIG.plane);
+            replanAutopilotPath(true);
+            if (gameOver || findContact(flight) >= 0) restartGame();
+        }
+
+        function chooseObjects(on) {
+            CONFIG.objects = on;
+            showWorldSettings();
+            remember('canyon-objects', on ? 'on' : 'off');
+            for (const segment of canyonSegments) {
+                segment.children.filter((child) => child.isInstancedMesh).forEach((mesh) => {
+                    segment.remove(mesh);
+                    mesh.dispose();
+                });
+                scatterObjects(segment);
+            }
+            replanAutopilotPath(true);
+            if (!gameOver && findContact(flight) >= 0) restartGame();
+        }
+
+        function remember(name, value) {
+            try { localStorage.setItem(name, value); } catch { /* storage blocked */ }
+        }
+
+        function showWorldSettings() {
+            document.getElementById('plane-size').value = CONFIG.planeSize;
+            document.getElementById('plane-size-value').textContent = CONFIG.planeSize.toFixed(1);
+            document.getElementById('show-objects').checked = CONFIG.objects;
+        }
+
+        function recallWorldSettings() {
+            try {
+                const size = Number(localStorage.getItem('canyon-plane-size'));
+                if (size >= 0.5 && size <= 2.5) CONFIG.planeSize = size;
+                CONFIG.objects = localStorage.getItem('canyon-objects') !== 'off';
+            } catch { /* storage blocked */ }
+            showWorldSettings();
         }
 
         // Build a grid mesh from sample(iu, iv, out). iu also runs one row past each
@@ -5091,6 +5160,9 @@
         // Strew a segment with the terrain's trees and boulders. The dice are seeded
         // from the canyon and the place, so a stretch looks the same when it is rebuilt.
         function scatterObjects(segment) {
+            segment.userData.objects = [];
+            segment.userData.canopy = null;
+            if (!CONFIG.objects) return;
             const { walls, floor, resZ, resY, floorRes, zPosition } = segment.userData;
             const { scatter } = terrain();
             const rnd = dice(Math.round(zPosition) * 2654435);
@@ -5149,7 +5221,6 @@
             const matrix = new THREE.Matrix4();
             const turn = new THREE.Quaternion();
             const up = new THREE.Vector3(0, 1, 0);
-            segment.userData.objects = [];
             for (const kind in found) {
                 const list = found[kind];
                 if (!list.length) continue;
@@ -5307,6 +5378,12 @@
             document.getElementById('plane').addEventListener('change', (e) => {
                 choosePlane(e.target.value);
                 e.target.blur();    // or the flight keys would pick planes
+            });
+            document.getElementById('plane-size').addEventListener('input', (e) => choosePlaneSize(Number(e.target.value)));
+            document.getElementById('plane-size').addEventListener('change', (e) => e.target.blur());
+            document.getElementById('show-objects').addEventListener('change', (e) => {
+                chooseObjects(e.target.checked);
+                e.target.blur();
             });
             document.getElementById('restart-btn').addEventListener('click', restartGame);
             document.getElementById('replay-btn').addEventListener('click', replayGame);
